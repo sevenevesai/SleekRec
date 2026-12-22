@@ -57,5 +57,24 @@ and the browser process fell from 134 to 43 MB private, the GPU process from 107
 | `.msi` | 104,820,736 B | 141,418,496 B |
 
 Growth: `SleekRec.exe` +70.6 MB, new `dxcompiler.dll` 25.7 MB and `dxil.dll` 1.5 MB, licence
-file +11.3 MB, `resources.pak` +7.2 MB. The DirectX shader compiler likely serves Chromium's WebGPU
-backend, which SleekRec does not use; removing it from the package is untested.
+file +11.3 MB, `resources.pak` +7.2 MB.
+
+### Without the DirectX shader compiler
+
+`scripts/after-pack.cjs` deletes `dxcompiler.dll` and `dxil.dll` from the Windows package.
+`d3dcompiler_47.dll` (ANGLE), `vk_swiftshader.dll` and `vulkan-1.dll` (software fallback) stay.
+Measured on 1.4.2 with Electron 44.9.3, 2026-12-22:
+
+| Output | With | Without |
+|---|---|---|
+| `win-unpacked` | 352,587,994 B | 325,332,826 B (-27.3 MB) |
+| NSIS `.exe` | 110,135,130 B | 103,202,454 B (-6.9 MB) |
+| `.msi` | 121,618,432 B | 113,262,592 B (-8.4 MB) |
+
+Both packages ran on an RTX 2080 Ti: `app.getGPUFeatureStatus()` is identical, no GPU process exited,
+and WebGL2 (ANGLE on D3D11), H.264 and HEVC GPU recordings, a browser-engine recording and trim
+editor playback of all three work. Dropped preview frames vary as much between runs of one package
+as between packages. The one difference is WebGPU: `requestDevice` fails on the missing `dxil.dll`,
+though the feature status still says `enabled`. Restore the DLLs before using WebGPU, and repeat this
+check when an Electron major changes `skia_graphite` from `disabled_off`, since Graphite draws
+through the same library as WebGPU. AMD and Intel GPUs were not tested.

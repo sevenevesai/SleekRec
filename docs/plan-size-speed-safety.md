@@ -57,7 +57,7 @@ workarounds listed in `docs/recording.md`.
 
 ## Decisions pending with the user
 
-Keep or revert item 6: Electron 44 adds about 110 MB unpacked and 36 MB to the installer (table below), so the installer ends 10 MB above the 1.1.2 baseline while the app is on a supported Electron. Revert path: `git revert 651f03b 39b1d33` then `npm ci`. Possible mitigation, untested: exclude `dxcompiler.dll` and `dxil.dll` (about 27 MB, WebGPU only).
+Keep or revert item 6: Electron 44 adds about 110 MB unpacked and 36 MB to the installer (table below), so the installer ends 10 MB above the 1.1.2 baseline while the app is on a supported Electron. Revert path: `git revert 651f03b 39b1d33` then `npm ci`. `dxcompiler.dll` and `dxil.dll` (27 MB, WebGPU only) were excluded later: `electron-upgrade.md`, "Package size".
 
 ## Pickup notes
 

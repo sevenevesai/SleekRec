@@ -36,8 +36,8 @@ companion video track, and an audio-only request terminates the renderer on Elec
 
 ## Options
 
-**A. Keep Electron as is.** No risk, no gain. The untested 27 MB saving from excluding
-`dxcompiler.dll` and `dxil.dll` (`plan-size-speed-safety.md`) remains available.
+**A. Keep Electron as is.** No risk, no gain. The 27 MB saving from excluding `dxcompiler.dll` and
+`dxil.dll` was taken on 2026-12-22 (`electron-upgrade.md`, "Package size").
 
 **B. Tauri 2 (Rust core, system WebView).** Expected install of a few tens of MB, since WebView2
 ships with Windows 11. The React UI ports largely unchanged. Costs:

@@ -1,4 +1,8 @@
-// npm installs ffmpeg-static for the build machine only, and one macOS runner packages both
+// Windows: Electron ships Microsoft's DirectX shader compiler for Chromium's WebGPU backend, which
+// SleekRec does not use (docs/electron-upgrade.md, "Package size"). electron-builder's "files" cannot
+// exclude Electron's own files.
+//
+// macOS: npm installs ffmpeg-static for the build machine only, and one macOS runner packages both
 // architectures, so without this the other architecture's app ships an FFmpeg it cannot execute.
 // afterPack runs before electron-builder signs, so the replacement binary is signed with the app.
 const { execFileSync } = require('node:child_process')
@@ -16,7 +20,14 @@ function machOCpu(file) {
   return header.readUInt32LE(4)
 }
 
+const UNUSED_WINDOWS_DLLS = ['dxcompiler.dll', 'dxil.dll']
+
 module.exports = async function afterPack({ electronPlatformName, arch, appOutDir, packager }) {
+  if (electronPlatformName === 'win32') {
+    // Without `force` a renamed or dropped DLL fails the build instead of quietly shipping again.
+    for (const name of UNUSED_WINDOWS_DLLS) fs.rmSync(path.join(appOutDir, name))
+    return
+  }
   if (electronPlatformName !== 'darwin') return
   const archName = Arch[arch]
   const expected = MACH_O_CPU[archName]
