@@ -13,7 +13,8 @@ declare global {
   type QualityPresetConfig = Preset
   interface Window {
     electronAPI: {
-      getSources: (thumbnails?: boolean) => Promise<CaptureSource[]>
+      getSources: (scope?: import('./recording').SourceScope) => Promise<CaptureSource[]>
+      onSourcesChecking: (callback: (sources: CaptureSource[]) => void) => () => void
       nativeCapabilities: () => Promise<NativeCapabilities>
       prepareNative: (sourceId: string, options?: NativeOptions) => Promise<{ id: string; info: CaptureInfo }>
       nativeReady: (id: string) => Promise<void>

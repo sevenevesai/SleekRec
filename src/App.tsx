@@ -41,6 +41,12 @@ function findSource(sources: CaptureSource[], ref: SourceRef): CaptureSource | u
   return matches.length === 1 ? matches[0] : undefined
 }
 
+/** Finds what a hotkey, tray or replay start records, without the picker's thumbnails. */
+async function lookUpSource(ref: SourceRef): Promise<CaptureSource | undefined> {
+  const scope = ref.id.startsWith('screen:') ? 'screens' : 'all'
+  return findSource(await window.electronAPI.getSources(scope).catch(() => []), ref)
+}
+
 const NUDGE_SECONDS = 12
 const STILL_BUSY = 'SleekRec is still busy. Try again in a moment.'
 
@@ -89,7 +95,10 @@ function MainApp() {
   const resumeReplayRef = useRef<SourceRef | null>(null)
   const startRef = useRef<(source: CaptureSource, options?: NativeOptions, origin?: Session['origin']) => Promise<void>>(async () => {})
   const armRef = useRef<(source: CaptureSource, options?: NativeOptions, quiet?: boolean) => Promise<void>>(async () => {})
+  const viewRef = useRef(view)
+  const refreshPickerRef = useRef(() => {})
   settingsRef.current = settings
+  viewRef.current = view
 
   const syncTimer = useCallback(() => {
     window.electronAPI.syncTimer({ timer: timerRef.current, isPaused: isPausedRef.current,
@@ -144,7 +153,7 @@ function MainApp() {
     const ref = resumeReplayRef.current
     resumeReplayRef.current = null
     if (!ref) return
-    const source = findSource(await window.electronAPI.getSources(false).catch(() => []), ref)
+    const source = await lookUpSource(ref)
     if (source) await armRef.current(source, { region: ref.region, windowArea: ref.windowArea }, true)
     else window.electronAPI.toast(`Instant replay stayed off: ${ref.name} is not available`, 'error')
   }, [])
@@ -240,14 +249,14 @@ function MainApp() {
     if (!ref) {
       // A first press inside a game must not raise this window over it. Only this case picks a
       // source; a remembered one that is missing still stops below.
-      const screen = screenAtPoint(await window.electronAPI.getSources(false).catch(() => []), cursor)
+      const screen = screenAtPoint(await window.electronAPI.getSources('screens').catch(() => []), cursor)
       if (screen) { await startRef.current(screen, {}, 'hotkey'); return }
       window.electronAPI.toast('Start one recording from SleekRec first; the hotkey then records that source.', 'error')
       window.electronAPI.restore()
       return
     }
-    // No thumbnails, and no setSources: the picker keeps its list, and the game keeps the frame time.
-    const source = findSource(await window.electronAPI.getSources(false).catch(() => []), ref)
+    // No setSources: the picker keeps its list, and the game keeps the frame time.
+    const source = await lookUpSource(ref)
     if (!source) {
       window.electronAPI.toast(`${ref.name} is not available. Open SleekRec to choose a source.`, 'error')
       window.electronAPI.restore()
@@ -265,7 +274,7 @@ function MainApp() {
     if (sessionRef.current) { window.electronAPI.toast('Instant replay cannot turn on during a recording.', 'error'); return }
     if (operationRef.current) { window.electronAPI.toast(STILL_BUSY, 'error'); return }
     const ref = settingsRef.current.lastSource
-    const source = ref && findSource(await window.electronAPI.getSources(false).catch(() => []), ref)
+    const source = ref && await lookUpSource(ref)
     if (!ref || !source) {
       window.electronAPI.toast('Turn on instant replay from a GPU screen in SleekRec first.', 'error')
       window.electronAPI.restore()
@@ -285,6 +294,8 @@ function MainApp() {
       window.electronAPI.getSources().then(list => {
         if (!alive) return
         setSources(list)
+        // Listed while the window was hidden: the focus that shows it must draw the thumbnails.
+        if (!list.some(source => source.thumbnail)) lastRefresh = -Infinity
         const s = settingsRef.current
         if (!autoArmed && s.replayAutoArm && s.lastSource && !replayRef.current) {
           autoArmed = true
@@ -294,19 +305,21 @@ function MainApp() {
         }
       }).catch(e => { if (alive) setError(errorMessage(e)) })
     }
-    // Sources load on mount, on demand and on focus, never on a timer: each refresh spawns the
-    // native helper twice. backgroundThrottling: false disables the Page Visibility API, hence focus.
-    const refreshOnFocus = () => { if (performance.now() - lastRefresh >= 2000) refresh() }
+    // Sources load on mount, on demand, and when the picker comes into view, never on a timer: each
+    // refresh spawns the native helper twice. backgroundThrottling: false disables the Page
+    // Visibility API, hence focus.
+    const refreshPicker = () => { if (viewRef.current === 'record' && performance.now() - lastRefresh >= 2000) refresh() }
     window.electronAPI.getSettings().then(s => {
       if (!alive) return
       settingsRef.current = s
       setSettings(s)
       setLoaded(true)
       refresh()
-    }).catch(e => { setError(errorMessage(e)); refresh() })
-    window.addEventListener('focus', refreshOnFocus)
-    return () => { alive = false; window.removeEventListener('focus', refreshOnFocus) }
+    }).catch(e => { setError(errorMessage(e)); refresh() }).finally(() => { refreshPickerRef.current = refreshPicker })
+    window.addEventListener('focus', refreshPicker)
+    return () => { alive = false; window.removeEventListener('focus', refreshPicker) }
   }, [])
+  useEffect(() => { if (view === 'record') refreshPickerRef.current() }, [view])
   useEffect(() => {
     const focus = () => setWindowFocused(true)
     const blur = () => setWindowFocused(false)
@@ -331,7 +344,7 @@ function MainApp() {
     return () => clearTimeout(timeout)
   }, [nudge])
   useEffect(() => {
-    const listeners = [window.electronAPI.onStopRecording(() => { void handleStop() }),
+    const listeners = [window.electronAPI.onSourcesChecking(setSources), window.electronAPI.onStopRecording(() => { void handleStop() }),
       window.electronAPI.onPauseRecording(() => { void handlePause() }),
       window.electronAPI.onMicToggle(handleMicToggle), window.electronAPI.onRecordingStats(setStats),
       window.electronAPI.onRecordingError(fail),
@@ -547,6 +560,8 @@ function MainApp() {
     className={`clickable px-3 py-1.5 rounded-md text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
       view === name ? 'bg-primary/15 text-primary' : 'text-gray-400 hover:text-gray-200'}`}>{label}</button>
 
+  // No endless CSS animation in this window: backgroundThrottling: false keeps it compositing at display
+  // refresh while minimized or in the tray, next to the game being recorded.
   return <div className="h-screen bg-background text-white flex flex-col overflow-y-auto [scrollbar-gutter:stable]">
     <header className="sticky top-0 z-30 bg-background/95 backdrop-blur px-6 pt-6 pb-3 flex justify-between items-center gap-4 draggable shrink-0">
       <div className="min-w-0"><h1 className="text-2xl font-light tracking-wide">Sleek<span className="font-bold text-primary">Rec</span></h1>
@@ -572,7 +587,7 @@ function MainApp() {
         <button className="clickable text-xs text-gray-400 hover:text-white" onClick={() => { void window.electronAPI.cancelJob() }}>Cancel</button>
       </div>}
       {replay && !isRecording && <div role="status" className="p-3 rounded-lg text-sm border border-secondary/30 bg-secondary/5 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <span className="flex items-center gap-2 text-secondary"><span className="w-2 h-2 rounded-full bg-secondary animate-pulse" />Instant replay</span>
+        <span className="flex items-center gap-2 text-secondary"><span className="w-2 h-2 rounded-full bg-secondary" />Instant replay</span>
         <span className="text-gray-300 tabular-nums">{formatSeconds(replay.buffered)} of {formatSeconds(settings.replaySeconds)} buffered · {replay.source.name}</span>
         <span className="text-xs text-gray-500">{keys.replaySave ? `${hotkeyLabel(keys.replaySave)} saves` : 'Set a save hotkey in Settings'}</span>
         <span className="flex-1" />
@@ -589,7 +604,7 @@ function MainApp() {
       </div>}
     </div>
     {isRecording ? <main className="flex-1 flex flex-col items-center justify-center p-6">
-      <div className={`w-3 h-3 rounded-full mb-4 ${isPaused ? 'bg-yellow-500' : 'bg-red-500 animate-pulse'}`} />
+      <div className={`w-3 h-3 rounded-full mb-4 ${isPaused ? 'bg-yellow-500' : 'bg-red-500'}`} />
       <div className="font-mono text-5xl mb-4 tabular-nums">{formatTime(timer)}</div>
       <p className="text-gray-400 mb-2 tabular-nums">{isPaused ? 'Paused' : 'Recording'} · {info?.width} × {info?.height} · target {info?.targetFps} fps</p>
       <p className="text-sm text-gray-500">{info?.codec} · {info?.engine === 'native' ? `GPU capture${info.adapterName ? ` on ${info.adapterName}` : ''}` : 'Browser capture'}</p>
@@ -620,13 +635,17 @@ function MainApp() {
         <h2 className="text-sm text-gray-300 mb-3">{group.name}{group.name === 'Screens' ? ' · recommended for games; records everything visible' : ' · records only the selected window'}</h2>
         <div className={`grid ${{ 2: 'grid-cols-2', 3: 'grid-cols-3', 4: 'grid-cols-4' }[settings.columnCount] || 'grid-cols-2'} gap-4`}>
         {group.items.map(source => {
-          const support = settings.recordingEngine !== 'browser' && source.nativeDisplay ? gpuSupport(source.nativeDisplay, settings) : null
+          const checking = settings.recordingEngine !== 'browser' && !!source.nativeDisplay?.checking
+          const support = settings.recordingEngine !== 'browser' && source.nativeDisplay && !checking ? gpuSupport(source.nativeDisplay, settings) : null
           const native = !!support?.ok
           const recommended = settings.recordingEngine !== 'browser' && sources.find(s => s.id === source.recommendedScreenId)
-          const recommendedSupport = recommended && recommended.nativeDisplay ? gpuSupport(recommended.nativeDisplay, settings) : null
-          const label = support ? (support.ok ? `GPU capture · ${encoderLabels[support.family]}` : 'GPU capture unavailable')
+          const recommendedChecking = !!recommended && !!recommended.nativeDisplay?.checking
+          const recommendedSupport = recommended && recommended.nativeDisplay && !recommendedChecking ? gpuSupport(recommended.nativeDisplay, settings) : null
+          // While the probe runs the GPU actions show disabled, so the cards do not grow under the pointer.
+          const recommendedShown = recommended && (recommendedChecking || recommendedSupport?.ok) ? recommended : null
+          const label = checking ? 'Checking GPU capture…' : support ? (support.ok ? `GPU capture · ${encoderLabels[support.family]}` : 'GPU capture unavailable')
             : settings.recordingEngine === 'auto' && source.gpuUnavailableReason ? 'GPU capture unavailable' : 'Browser capture'
-          const disabled = !!busy || !loaded || (settings.recordingEngine === 'native' && !native && !source.id.startsWith('window:'))
+          const disabled = !!busy || !loaded || checking || (settings.recordingEngine === 'native' && !native && !source.id.startsWith('window:'))
           return <div key={source.id} className="bg-surface rounded-lg overflow-hidden">
             <button onClick={() => { void handleStart(source) }} disabled={disabled}
               title={support ? (support.ok ? support.note : support.reason) : undefined}
@@ -641,18 +660,18 @@ function MainApp() {
               {source.nativeDisplay?.hdr && <span className="text-xs text-yellow-300 mt-0.5">HDR is on: GPU capture records an SDR conversion</span>}
             </div>
             </button>
-            {native && <div className="flex divide-x divide-gray-800 border-t border-gray-800">
-              <button className={`${secondaryAction} text-gray-300`} disabled={!!busy} onClick={() => { void pickRegion(source, 'record') }}
+            {(native || checking) && <div className="flex divide-x divide-gray-800 border-t border-gray-800">
+              <button className={`${secondaryAction} text-gray-300`} disabled={!!busy || checking} onClick={() => { void pickRegion(source, 'record') }}
                 title="Drag a rectangle or click a window; recorded on the GPU at full rate">Record an area…</button>
-              <button className={`${secondaryAction} text-secondary`} disabled={!!busy || !!replay}
+              <button className={`${secondaryAction} text-secondary`} disabled={!!busy || checking || !!replay}
                 onClick={() => { void armReplay(source) }} title={`Keeps the last ${formatSeconds(settings.replaySeconds)} ready to save`}>
                 {replay?.source.id === source.id && !replay.source.region ? 'Replay on' : 'Instant replay'}</button>
             </div>}
-            {recommended && recommendedSupport?.ok && <button className={`${secondaryAction} w-full text-primary border-t border-gray-800`} disabled={!!busy}
+            {recommendedShown && <button className={`${secondaryAction} w-full text-primary border-t border-gray-800`} disabled={!!busy || recommendedChecking}
               title="Records the window's screen area on the GPU at full rate. Windows on top of it appear, and the area is fixed when recording starts."
-              onClick={() => { void handleStart(source, { windowArea: true }) }}>Record this window's area on the GPU · {requestedFps(settings.frameRate, recommended.refreshRate)} fps</button>}
-            {recommended && recommendedSupport?.ok && <button className={`${secondaryAction} w-full text-gray-400 border-t border-gray-800`} disabled={!!busy}
-              onClick={() => { void handleStart(recommended) }}>Record entire {recommended.name} instead</button>}
+              onClick={() => { void handleStart(source, { windowArea: true }) }}>Record this window's area on the GPU · {requestedFps(settings.frameRate, recommendedShown.refreshRate)} fps</button>}
+            {recommendedShown && <button className={`${secondaryAction} w-full text-gray-400 border-t border-gray-800`} disabled={!!busy || recommendedChecking}
+              onClick={() => { void handleStart(recommendedShown) }}>Record entire {recommendedShown.name} instead</button>}
           </div>
         })}
         </div>

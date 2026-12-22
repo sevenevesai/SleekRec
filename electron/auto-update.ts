@@ -1,5 +1,4 @@
 import { app, Notification } from 'electron'
-import { autoUpdater } from 'electron-updater'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -24,6 +23,9 @@ export async function updateOnQuit(): Promise<void> {
   } else if (process.platform !== 'linux') {
     return
   }
+  // Loaded here: it costs 50 ms and 20 MB, which installs that return above never need. Not import():
+  // Node cannot see electron-updater's autoUpdater getter as a named export, so it would be undefined.
+  const { autoUpdater } = require('electron-updater') as typeof import('electron-updater')
   const update = await autoUpdater.checkForUpdates()
   if (!update?.downloadPromise) return
   await update.downloadPromise

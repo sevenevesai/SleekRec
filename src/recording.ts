@@ -168,7 +168,15 @@ export interface NativeDisplay {
   /** Families whose real capture probe succeeded on this adapter, per codec, in `familiesFor` order. */
   encoders?: Partial<Record<NativeCodec, EncoderFamily[]>>
   probeError?: string
+  /** The probe is still running: `encoders` comes with the list this one precedes. */
+  checking?: boolean
 }
+
+/**
+ * What a source listing is for. `picker` draws thumbnails. `all` and `screens` look a source up for a
+ * start, which mostly happens inside a game; `screens` also reuses the last listing's screen IDs.
+ */
+export type SourceScope = 'picker' | 'all' | 'screens'
 
 export interface CaptureSource {
   id: string

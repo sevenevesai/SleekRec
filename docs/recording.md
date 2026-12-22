@@ -21,14 +21,40 @@ scope automatically. Sidecars include source ID/name, encoder, adapter, app vers
 so an unexpected engine choice can be traced after recording.
 
 Each source refresh runs `desktopCapturer` and spawns the helper twice, so the picker refreshes on
-mount, on window focus (at most once per 2 s) and from Refresh sources, never on a timer. The
-main window's `backgroundThrottling: false` disables the Page Visibility API; focus is the signal.
-Lookups that show no picker (hotkey starts, replay re-arm, `resolveTarget`) pass `thumbnails: false`,
-because they run inside games and drawing and encoding thumbnails is most of a refresh's cost.
+mount, on window focus while it shows (at most once per 2 s), on returning to the Record tab and from
+Refresh sources, never on a timer. The main window's `backgroundThrottling: false` disables the Page
+Visibility API; focus is the signal. A refresh while the window is hidden draws no thumbnails.
+`SourceScope` says what a listing is for. Starts look a source up with `screens` or `all`, never
+`picker`. `desktopCapturer` takes about 400 ms even for screens alone, so `screens` reuses the IDs of
+the last listing while Electron's display layout is unchanged, and only runs the helper (40 ms) for
+the current adapter, output and mode. Listing twice was most of a hotkey start's wait.
+
+The first encoder probe of a session takes over a second. Main sends the listed sources first
+(`sources-checking`, displays marked `checking`), so the cards show at once with their GPU actions
+disabled.
+
+**No endless CSS animation in the main window.** `backgroundThrottling: false` also keeps it
+compositing at display refresh while minimized or hidden, next to the game. A card that has not loaded
+may pulse only while it loads.
+
+Measured on 2026-12-22 with the main window hidden (Ryzen 9 7900, RTX 2080 Ti, 1440p165), before and
+after removing the pulses, stopping the audio companion early and raising FFmpeg's priority:
+
+| | Before | After |
+|---|---|---|
+| Electron CPU while recording | 250-530 ms/s | 80-100 ms/s |
+| Electron CPU with replay armed | 290 ms/s | 75 ms/s |
+| Electron private memory while recording | 410-460 MB | 330-350 MB |
+| Hotkey press to recording confirmed | 2.1-4.2 s | 0.6-0.8 s, once 1.5 s |
+| Average fps of 7-12 s captures | 80, 87, 90, 131 | 129, 135, 162 |
+
+The frame rates come from a few runs on a desktop in use, so read them as a comparison only.
 
 The 320 px recording overlay is a static page, `overlay.html` with `src/overlay.ts`, without React.
 It reaches the main window only through the `timer-update`, `recording-stats` and `overlay-*`
 channels, so the main window's pause, mic and stop handling (and stop ordering) stays in one place.
+It opens with `showInactive`: a window created visible takes the focus from the game. The toast
+window's renderer is released 30 s after its last toast.
 
 GPU capture supports SDR, unrotated displays on any adapter with an encoder. HDR outputs record
 DWM's SDR conversion; the card warns. Select the screen containing a game. This is desktop
@@ -49,8 +75,9 @@ timestamp rules that keep B-frames off: [gpu-capture.md](gpu-capture.md).
 `src/capture-audio.ts` keeps system audio and microphone mixing independent of native video.
 Electron 29 through 44 require desktop loopback to accompany a video track: requesting audio
 alone terminates the renderer ("bad IPC message, reason 263", electron#42765, measured on 29.4.6
-and 44.9.3 in [electron-upgrade.md](electron-upgrade.md)). Request a 16x16, 1 fps companion and
-never use it as the recorded video.
+and 44.9.3 in [electron-upgrade.md](electron-upgrade.md)). Request a 16x16, 1 fps companion, never
+use it as the recorded video, and stop it as soon as the stream opens: loopback continues without it,
+and it otherwise duplicates the whole recorded screen for the length of the capture.
 
 An AudioWorklet sends interleaved float PCM and capture times through acknowledged IPC. Map
 worklet sample time to the AudioContext output clock, then package PCM with timestamps in a
@@ -83,6 +110,9 @@ the GainNode gain; keep the graph connected. Gain/mute/volume callback values re
 The settings meter owns a separate stream and cancels pending acquisition on modal close.
 
 ## Stop, pause and recovery
+
+A start is ready at the first packet's telemetry line, not at the progress report up to a second
+later, once FFmpeg has named the expected adapter. Replay has no telemetry and waits for the report.
 
 Native capture writes MKV parts into a session folder under the output folder: periodic clusters
 survive a crash. Stop sends FFmpeg `q` and waits for encoder/muxer drain. `electron/finalize.ts`
@@ -184,7 +214,7 @@ The [September 2026 investigation](recording-investigation.md) records the suppl
 clip's measured gaps and the unresolved original engine selection.
 
 - `npx tsc --noEmit`: no diagnostics.
-- `npm test` (23 tests): ordered writes, 120 fps retention, remux hash identity, VP9 preservation,
+- `npm test`: ordered writes, 120 fps retention, remux hash identity, VP9 preservation,
   duplicate stop, write failures, export overwrite rejection, continuous audio timestamps and
   clock drift; stored-settings and hotkey validation; GPU support, crops and capture graphs;
   every AMF/QSV/MF option present in the bundled encoders; three titled tracks with identical

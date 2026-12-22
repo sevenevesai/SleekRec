@@ -6,9 +6,9 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { AppSettings, CaptureInfo, CaptureRegion, CaptureSource, ExportRequest, HotkeyAction, MediaDetails, NativeCapabilities,
-  PCMChunk, SavedRecording, SourceRef, clampRegion, defaultCompression, defaultHotkeys, gpuSupport,
+  NativeDisplay, PCMChunk, SavedRecording, SourceRef, SourceScope, clampRegion, defaultCompression, defaultHotkeys, gpuSupport,
   qualityPresets } from '../src/recording'
-import { CaptureTarget, NativeRecorder, listNativeDisplays, listWindowRects, locateNativeWindows } from './native-recorder'
+import { CaptureTarget, NativeRecorder, WindowLocation, listNativeDisplays, listWindowRects, locateNativeWindows } from './native-recorder'
 import { ReplayBuffer, removeStaleReplayBuffers } from './replay-buffer'
 import { forgetEncoders, withEncoders } from './gpu-capture'
 import { BrowserRecorder } from './browser-recorder'
@@ -272,7 +272,7 @@ function createWindow(show: boolean) {
 
 function createOverlayWindow() {
   if (overlayWin) {
-    overlayWin.show()
+    overlayWin.showInactive()
     return
   }
   const { width } = screen.getPrimaryDisplay().workAreaSize
@@ -287,6 +287,8 @@ function createOverlayWindow() {
     skipTaskbar: true,
     resizable: false,
     focusable: true,
+    // A window created visible takes the focus, which a hotkey start would steal from the game.
+    show: false,
     hasShadow: false,
     ...(process.platform === 'darwin' && { vibrancy: 'under-window' }),
     webPreferences: { preload, nodeIntegration: false, contextIsolation: true, sandbox: true },
@@ -294,6 +296,7 @@ function createOverlayWindow() {
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   overlayWin.setAlwaysOnTop(true, 'floating', 1)
   overlayWin.setContentProtection(true)
+  overlayWin.once('ready-to-show', () => overlayWin?.showInactive())
   loadPage(overlayWin, 'overlay.html')
   overlayWin.on('closed', () => { overlayWin = null })
 }
@@ -302,6 +305,9 @@ function closeOverlayWindow() {
   overlayWin?.close()
   overlayWin = null
 }
+
+/** A hidden toast window still holds a renderer process of about 95 MB; it reopens in about 0.2 s. */
+const TOAST_IDLE_MS = 30_000
 
 /**
  * Feedback for hotkeys, which mostly fire inside games: an always-on-top note that ignores
@@ -326,7 +332,10 @@ function toast(message: string, tone: 'info' | 'error' = 'info', ms = 3200) {
   if (target.webContents.isLoading()) target.webContents.once('did-finish-load', show)
   else show()
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => toastWin?.hide(), ms)
+  toastTimer = setTimeout(() => {
+    toastWin?.hide()
+    toastTimer = setTimeout(() => toastWin?.destroy(), TOAST_IDLE_MS)
+  }, ms)
 }
 
 /** A click-through border just outside a recorded region, excluded from capture. */
@@ -371,7 +380,7 @@ async function pickRegion(screenSourceId: string): Promise<CaptureRegion | null>
 }
 
 async function openRegionPicker(screenSourceId: string): Promise<CaptureRegion | null> {
-  const source = (await captureSources(false)).find(s => s.id === screenSourceId)
+  const source = (await captureSources('screens')).find(s => s.id === screenSourceId)
   const native = source?.nativeDisplay
   const display = native && electronDisplayFor(native)
   if (!native || !display) throw new Error('Region capture needs a screen with GPU capture')
@@ -537,18 +546,42 @@ app.on('will-quit', () => {
   tray?.destroy()
 })
 
+type ListedSource = Pick<Electron.DesktopCapturerSource, 'id' | 'name' | 'display_id'> & { thumbnail?: Electron.NativeImage }
+/** The screens of the last listing and the display layout they were listed in. */
+let listedScreens: { layout: string; screens: ListedSource[] } | undefined
+
 /**
- * Thumbnails are for the picker only. Hotkey starts run inside games and skip them: 250 ms instead
- * of 550 ms per call on the main process, most of that drawing and encoding images nobody sees.
+ * desktopCapturer takes about 400 ms even for screens alone without thumbnails, most of a start's
+ * wait. A screen keeps its ID while the display layout stands, so a lookup reuses the last listing;
+ * the helper (40 ms) still reports each display's current adapter, output and mode.
  */
-async function captureSources(thumbnails = true): Promise<CaptureSource[]> {
-  const [sources, helperDisplays] = await Promise.all([
-    desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: thumbnails ? { width: 480, height: 270 } : { width: 0, height: 0 } }),
-    listNativeDisplays(displayHelper)
-  ])
-  const nativeDisplays = await withEncoders(helperDisplays)
-  const displays = screen.getAllDisplays()
+async function listSources(scope: SourceScope): Promise<ListedSource[]> {
+  const displayLayout = () => JSON.stringify(screen.getAllDisplays().map(d => [d.id, d.bounds, d.scaleFactor]))
+  const layout = displayLayout()
+  if (scope === 'screens' && process.platform === 'win32' && listedScreens?.layout === layout) return listedScreens.screens
+  const sources = await desktopCapturer.getSources({ types: scope === 'screens' ? ['screen'] : ['window', 'screen'],
+    thumbnailSize: scope === 'picker' ? { width: 480, height: 270 } : { width: 0, height: 0 } })
+  const screens = sources.filter(source => source.id.startsWith('screen:'))
+    .map(({ id, name, display_id }) => ({ id, name, display_id }))
+  listedScreens = screens.length && layout === displayLayout() ? { layout, screens } : undefined
+  return sources
+}
+
+async function captureSources(scope: SourceScope): Promise<CaptureSource[]> {
+  const [sources, helperDisplays] = await Promise.all([listSources(scope), listNativeDisplays(displayHelper)])
+  const probe = withEncoders(helperDisplays)
   const windows = await locateNativeWindows(displayHelper, sources.map(source => source.id))
+  if (scope === 'picker') {
+    // The first probe of a session runs real encodes for over a second; show the cards meanwhile.
+    const known = await Promise.race([probe.then(() => true), new Promise<boolean>(resolve => setImmediate(() => resolve(false)))])
+    if (!known) send('sources-checking', describeSources(sources, helperDisplays.map(d => ({ ...d, checking: true })), windows))
+  }
+  return describeSources(sources, await probe, windows)
+}
+
+/** Matches what desktopCapturer listed with the helper's displays and window locations, GPU screens first. */
+function describeSources(sources: ListedSource[], nativeDisplays: NativeDisplay[], windows: WindowLocation[]): CaptureSource[] {
+  const displays = screen.getAllDisplays()
   const result: CaptureSource[] = sources.map(source => {
     const display = source.id.startsWith('screen:') ? displays.find(d => String(d.id) === source.display_id) : undefined
     const rect = display && process.platform === 'win32' ? screen.dipToScreenRect(null, display.bounds) : undefined
@@ -556,7 +589,7 @@ async function captureSources(thumbnails = true): Promise<CaptureSource[]> {
       d.width === rect.width && d.height === rect.height) : undefined
     return { id: source.id, name: source.name, nativeDisplay,
       // JPEG, not toDataURL's PNG: 7 ms and 0.3 MB for eleven sources against 104 ms and 1.2 MB.
-      thumbnail: thumbnails ? `data:image/jpeg;base64,${source.thumbnail.toJPEG(80).toString('base64')}` : '',
+      thumbnail: source.thumbnail && !source.thumbnail.isEmpty() ? `data:image/jpeg;base64,${source.thumbnail.toJPEG(80).toString('base64')}` : '',
       ...(process.platform === 'win32' && source.id.startsWith('screen:') && !nativeDisplay ? {
         gpuUnavailableReason: 'GPU capture could not be matched to this screen. Refresh the sources and check the display connection. Choose Browser explicitly in Settings to use the slower recorder.'
       } : {}),
@@ -598,7 +631,7 @@ function sourceRef(sourceId: unknown, options: unknown): SourceRef {
  * frame when recording starts, on its monitor; it does not follow the window afterwards.
  */
 async function resolveTarget(ref: SourceRef, settings: AppSettings): Promise<{ target: CaptureTarget; source: CaptureSource }> {
-  const sources = await captureSources(false)
+  const sources = await captureSources(ref.id.startsWith('screen:') ? 'screens' : 'all')
   const source = sources.find(s => s.id === ref.id)
   if (!source) throw new Error('This source is no longer available. Refresh the sources.')
   let display = source.nativeDisplay
@@ -619,7 +652,9 @@ async function resolveTarget(ref: SourceRef, settings: AppSettings): Promise<{ t
   return { target: { display, family: support.family, ...(crop && !whole ? { region: crop } : {}) }, source }
 }
 
-ipcMain.handle('get-sources', (_event, thumbnails: unknown) => captureSources(thumbnails !== false))
+// Nobody sees thumbnails while the window is hidden (a login start, the tray); showing it refreshes them.
+ipcMain.handle('get-sources', (_event, scope: unknown) =>
+  captureSources(scope === 'all' || scope === 'screens' ? scope : win?.isVisible() ? 'picker' : 'all'))
 ipcMain.handle('native-capabilities', async (): Promise<NativeCapabilities> => {
   if (process.platform !== 'win32') return { available: false, reason: 'GPU screen recording is currently available on Windows.' }
   const displays = await withEncoders(await listNativeDisplays(displayHelper))

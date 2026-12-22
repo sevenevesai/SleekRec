@@ -58,6 +58,7 @@ if (!process.versions.electron) {
     window.restore = () => window.hide()
     window.focus = () => {}
     window.show = () => {}
+    window.showInactive = () => {}
   })
   require(path.join(root, 'dist-electron/main.js'))
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))

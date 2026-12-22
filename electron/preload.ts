@@ -1,5 +1,5 @@
 import { ipcRenderer, contextBridge } from 'electron'
-import type { CaptureInfo, CaptureRegion, ExportRequest, JobProgress, PCMChunk, RecordingStats, SavedRecording } from '../src/recording'
+import type { CaptureInfo, CaptureRegion, CaptureSource, ExportRequest, JobProgress, PCMChunk, RecordingStats, SavedRecording, SourceScope } from '../src/recording'
 
 type TimerState = { timer: number; isPaused: boolean; isMicMuted: boolean; hasMic: boolean }
 type NativeOptions = { region?: CaptureRegion; windowArea?: boolean }
@@ -12,7 +12,8 @@ function listen<T extends unknown[]>(channel: string, callback: (...args: T) => 
 
 contextBridge.exposeInMainWorld('electronAPI', {
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
-  getSources: (thumbnails?: boolean) => ipcRenderer.invoke('get-sources', thumbnails),
+  getSources: (scope?: SourceScope) => ipcRenderer.invoke('get-sources', scope),
+  onSourcesChecking: (callback: (sources: CaptureSource[]) => void) => listen('sources-checking', callback),
   nativeCapabilities: () => ipcRenderer.invoke('native-capabilities'),
   prepareNative: (sourceId: string, options?: NativeOptions) => ipcRenderer.invoke('prepare-native', sourceId, options),
   nativeReady: (id: string) => ipcRenderer.invoke('native-ready', id),
