@@ -93,16 +93,15 @@ export async function listLibrary(outputFolder: string): Promise<LibraryEntry[]>
     if (error.code === 'ENOENT') return []
     throw error
   })
+  const read = (dirent: (typeof dirents)[number]) => libraryEntry(path.join(outputFolder, dirent.name), dirent).catch((error: NodeJS.ErrnoException) => {
+    // A replay or job renames its .partial file between readdir and stat; that entry is skipped.
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
   const entries: LibraryEntry[] = []
-  for (const dirent of dirents) {
-    const file = path.join(outputFolder, dirent.name)
-    try {
-      const entry = await libraryEntry(file, dirent)
-      if (entry) entries.push(entry)
-    } catch (error) {
-      // A replay or job renames its .partial file between readdir and stat; that entry is skipped.
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
+  // Batched: every focus of the Recordings tab lists the folder, and a file limit bounds how many may be open.
+  for (let i = 0; i < dirents.length; i += 32) {
+    for (const entry of await Promise.all(dirents.slice(i, i + 32).map(read))) if (entry) entries.push(entry)
   }
   return entries.sort((a, b) => b.modifiedMs - a.modifiedMs)
 }

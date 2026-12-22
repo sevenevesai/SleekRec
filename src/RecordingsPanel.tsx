@@ -17,8 +17,9 @@ function recordedAt(entry: LibraryEntry): string {
 }
 
 /** Loads probe details and the thumbnail once the card scrolls into view. */
-function useDetails(entry: LibraryEntry, ref: React.RefObject<HTMLElement>): { details?: MediaDetails; failed: boolean } {
+function useDetails(entry: LibraryEntry, ref: React.RefObject<HTMLElement>): { details?: MediaDetails; loading: boolean; failed: boolean } {
   const [details, setDetails] = useState<MediaDetails>()
+  const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     if (entry.kind === 'unfinished' || !ref.current) return
@@ -26,13 +27,15 @@ function useDetails(entry: LibraryEntry, ref: React.RefObject<HTMLElement>): { d
     const observer = new IntersectionObserver(([visible]) => {
       if (!visible.isIntersecting) return
       observer.disconnect()
+      setLoading(true)
       window.electronAPI.mediaDetails(entry.path).then(result => { if (alive) setDetails(result) })
         .catch(() => { if (alive) setFailed(true) })
+        .finally(() => { if (alive) setLoading(false) })
     }, { rootMargin: '200px' })
     observer.observe(ref.current)
     return () => { alive = false; observer.disconnect() }
   }, [entry.path, entry.bytes, entry.modifiedMs])
-  return { details, failed }
+  return { details, loading, failed }
 }
 
 const actionStyle = 'clickable rounded-md px-2 py-1 text-xs text-gray-300 hover:text-white hover:bg-gray-700/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-40'
@@ -124,7 +127,7 @@ function RecordingCard({ entry, highlighted, busy, onTrim, onError, onExport, on
   onRecover: (entry: LibraryEntry) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
-  const { details, failed } = useDetails(entry, ref)
+  const { details, loading, failed } = useDetails(entry, ref)
   const [confirmDelete, setConfirmDelete] = useState(false)
   useEffect(() => { if (highlighted) ref.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [highlighted])
   const act = (action: 'open' | 'reveal' | 'copy' | 'trash') => {
@@ -145,7 +148,7 @@ function RecordingCard({ entry, highlighted, busy, onTrim, onError, onExport, on
     <button className="clickable relative block w-full aspect-video bg-black/40 rounded-t-lg overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
       disabled={unfinished} onClick={() => act('open')} title={unfinished ? undefined : 'Play'}>
       {details?.thumbnail ? <img src={details.thumbnail} alt="" className="w-full h-full object-cover" />
-        : <div className={`w-full h-full ${failed || unfinished ? '' : 'animate-pulse bg-gray-800/60'} flex items-center justify-center text-xs text-gray-500`}>
+        : <div className={`w-full h-full ${failed || unfinished ? '' : 'bg-gray-800/60'} ${loading ? 'animate-pulse' : ''} flex items-center justify-center text-xs text-gray-500`}>
           {entry.savedAs ? 'Leftover capture parts' : unfinished ? `${entry.parts ? `${entry.parts} part${entry.parts > 1 ? 's' : ''} · ` : ''}not finalized` : failed ? 'No preview' : ''}</div>}
       {kindLabels[entry.kind] && <span className={`absolute top-2 left-2 rounded-full px-2 py-0.5 text-[11px] font-medium ${
         entry.kind === 'replay' ? 'bg-secondary/15 text-secondary' : unfinished ? 'bg-yellow-500/15 text-yellow-300' : 'bg-black/60 text-gray-200'}`}>{kindLabels[entry.kind]}</span>}
