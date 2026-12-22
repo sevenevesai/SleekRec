@@ -43,6 +43,9 @@ export class CaptureAudio {
           })
           this.streams.push(system)
         }
+        // Loopback outlives the companion. Left running, it holds a second full-size duplication of the
+        // screen being recorded: about 120 MB, and one of the few duplications Windows allows.
+        if (!desktop) system.getVideoTracks().forEach(track => track.stop())
         if (!system.getAudioTracks().length) throw new Error('System audio capture is unavailable. Turn off System audio to record video only.')
         this.system = ctx.createMediaStreamSource(new MediaStream(system.getAudioTracks()))
         this.system.connect(this.mix)

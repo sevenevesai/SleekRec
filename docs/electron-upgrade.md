@@ -44,7 +44,9 @@ window plays a 440 Hz tone at gain 0.1. The control adds the 16x16, 1 fps compan
 | 29.4.6 | 1 audio + 1 video track, RMS 0.0704 over 3 s | Renderer killed, "bad IPC message, reason 263", 2 of 2 trials |
 | 44.9.3 | 1 audio + 1 video track, RMS 0.0703 over 3 s | Renderer killed, "bad IPC message, reason 263", 2 of 2 trials |
 
-The companion in `src/capture-audio.ts` stays. Repeat the probe before removing it on a later major.
+The request in `src/capture-audio.ts` keeps the companion. Repeat the probe before removing it on a
+later major. Its track can be stopped once the stream is open (44.9.3, 2026-12-22): loopback stayed live
+and the browser process fell from 134 to 43 MB private, the GPU process from 107 to 74 MB.
 
 ## Package size (`npm run build:win`)
 
