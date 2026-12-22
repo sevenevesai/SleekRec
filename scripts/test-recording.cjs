@@ -31,9 +31,11 @@ const { finalizeCapture, audioTrackArgs, mp4Layout, overMp4LimitNote } = load('e
 const { ReplayBuffer, REPLAY_DIRECTORY } = load('electron/replay-buffer.ts', 'replay')
 const { listLibrary, libraryPath, recoverUnfinished, uniqueOutput } = load('electron/library.ts', 'library')
 const { probeMedia, parseProbe } = load('electron/media-probe.ts', 'probe')
-const { normalizeSettings, parseExportRequest, isCommunityUrl } = load('electron/settings.ts', 'stored-settings')
+const { normalizeSettings, parseExportRequest, isCommunityUrl, parseNativeAudioRequest } = load('electron/settings.ts', 'stored-settings')
 const { captureEngineForSource, requestedFps, gpuSupport, clampRegion, audioTrackTitles, defaultHotkeys, isValidHotkey,
   screenAtPoint, defaultCompression, shouldShowDiscordNudge } = load('src/recording.ts', 'settings')
+const { NativeAudio } = load('electron/native-audio.ts', 'native-audio')
+const { nativeAudioRequest } = load('src/native-audio-request.ts', 'native-audio-request')
 const helper = path.join(root, 'native', 'bin', 'windows-displays.exe')
 const settings = { outputFolder: output, qualityPreset: 'ultra' }
 const info = { engine: 'browser', codec: 'h264', width: 160, height: 96, targetFps: 120 }
@@ -446,6 +448,136 @@ test('three PCM tracks in one live Matroska stream become three titled AAC track
   const defaults = await runFfmpeg(['-i', encoded, '-t', '0', '-f', 'null', '-']).catch(error => String(error))
   assert.match(defaults.split('Output #0')[0], /Stream #0:0[^\n]*\(default\)/)
   assert.doesNotMatch(defaults.split('Output #0')[0], /Stream #0:1[^\n]*\(default\)/, 'Only the mix plays by default')
+})
+
+// ---- Native audio: the Windows helper instead of the renderer ----
+
+test('the helper captures audio only without a microphone or with a raw one it can name; otherwise the renderer does', async () => {
+  const device = (deviceId, label, kind = 'audioinput') => ({ deviceId, label, kind })
+  const devices = [device('default', 'Default - Mic (Realtek)'), device('communications', 'Communications - Mic (Realtek)'), device('a', 'Mic (Realtek) (0bda:4040)'),
+    device('b', 'Headset (Bluetooth)'), device('c', 'USB Mic (046d:0a44)'), device('d', 'USB Mic (046d:0a45)'), device('e', 'Mic (Realtek)', 'audiooutput'), device('f', '')]
+  const request = (micDeviceId, changes) => nativeAudioRequest({ systemAudio: true, micEnabled: true, micRawInput: true, micDeviceId, ...changes }, async () => devices)
+  assert.deepEqual(await request(null, { micEnabled: false }), { mic: null })
+  assert.equal(await request(null, { micEnabled: false, systemAudio: false }), null, 'nothing to capture')
+  assert.equal(await request('a', { micRawInput: false }), null, 'only the renderer has echo cancellation and noise suppression')
+  assert.deepEqual(await request(null), { mic: 'default' })
+  assert.deepEqual(await request('communications'), { mic: 'communications' })
+  assert.deepEqual(await request('a'), { mic: 'name:Mic (Realtek)' })
+  assert.deepEqual(await request('b'), { mic: 'name:Headset' })
+  assert.equal(await request('c'), null, 'two microphones share this name')
+  assert.equal(await request('f'), null, 'a device without a name cannot be found again')
+  await assert.rejects(request('unplugged'), /microphone is unavailable/)
+  assert.deepEqual(parseNativeAudioRequest({ region: {}, audio: { mic: 'name:Mic (Realtek)' } }), { mic: 'name:Mic (Realtek)' })
+  assert.deepEqual(parseNativeAudioRequest({ audio: { mic: null } }), { mic: null })
+  assert.equal(parseNativeAudioRequest({}), undefined)
+  assert.throws(() => parseNativeAudioRequest({ audio: { mic: 'other' } }), /Invalid microphone/)
+})
+
+const systemOnly = { qualityPreset: 'medium', systemAudio: true, micEnabled: false, micRawInput: false, micTrack: 'mixed', micVolume: 0.8 }
+const rawMic = { ...systemOnly, micEnabled: true, micRawInput: true, micTrack: 'separate' }
+
+/** A stand-in for the helper: a Node script that gets `send(type, ms, payload)`, `now()` and the helper's arguments. */
+async function fakeHelper(name, body) {
+  const file = path.join(output, `${name}.cjs`)
+  await fs.writeFile(file, `const args = process.argv.slice(2), now = () => Number(process.hrtime.bigint()) / 1e6
+    const message = (type, at, payload) => { const head = Buffer.alloc(16); head.writeUInt32LE(type, 0); head.writeUInt32LE(payload.length, 4); head.writeDoubleLE(at, 8); return Buffer.concat([head, payload]) }
+    const send = (type, at, payload) => process.stdout.write(message(type, at, Buffer.from(payload)))
+    process.stdin.on('end', () => process.exit(0)).resume()\n${body}`)
+  return [process.execPath, file]
+}
+
+test('helper audio arrives whole and on the app clock, device losses become warnings, and mute reaches the helper', async () => {
+  const command = await fakeHelper('fake-helper', `send(1, now(), 'ready')
+    const samples = new Float32Array(1920 * 2 * 3).fill(0.25), start = now()
+    const bytes = Buffer.concat([message(0, start, Buffer.from(samples.buffer)), message(1, start, Buffer.from('lost mic')), message(0, start + 40, Buffer.from(samples.buffer))])
+    for (let i = 0; i < bytes.length; i += 7001) process.stdout.write(bytes.subarray(i, i + 7001))
+    process.stdin.on('data', line => send(1, now(), 'restored mic') && process.stderr.write(line))
+    if (args.slice(2).join() !== '48000,2,3,1,name:Mic,0.8') process.exit(9)`)
+  const notes = []
+  const errors = []
+  const chunks = []
+  const audio = new NativeAudio(command, rawMic, { mic: 'name:Mic' }, (text, tone) => notes.push(`${tone}: ${text}`))
+  audio.connect({ write: async chunk => { chunks.push(chunk) }, onError: message => errors.push(message) })
+  await audio.ready
+  await waitFor(() => chunks.length === 2, 'two blocks')
+  assert.ok(chunks.every(chunk => chunk.tracks === 3 && chunk.data instanceof ArrayBuffer && chunk.data.byteLength === 1920 * 2 * 4 * 3))
+  assert.ok(new Float32Array(chunks[1].data).every(sample => sample === 0.25))
+  assert.ok(Math.abs(chunks[1].capturedAt - chunks[0].capturedAt - 40) < 0.5)
+  assert.ok(Math.abs(chunks[0].capturedAt - performance.timeOrigin - performance.now()) < 5000, 'capture times use the app clock')
+  audio.setMicGain(0)
+  await waitFor(() => notes.length === 2, 'the helper to receive the gain')
+  assert.match(notes[0], /^error: The microphone was disconnected/)
+  assert.match(notes[1], /^info: The microphone is back/)
+  assert.equal(audio.warnings.length, 1, 'the saved recording mentions the loss once')
+  audio.close()
+  assert.deepEqual(errors, [])
+})
+
+test('a helper that dies stops the recording once, and silence keeps FFmpeg fed until audio closes', async () => {
+  const command = await fakeHelper('dying-helper', `send(1, now(), 'ready'); send(0, now(), Buffer.alloc(1920 * 8)); setTimeout(() => process.exit(3), 100)`)
+  const errors = []
+  const chunks = []
+  const audio = new NativeAudio(command, systemOnly, { mic: null })
+  audio.connect({ write: async chunk => { chunks.push(chunk) }, onError: message => errors.push(message) })
+  await audio.ready
+  await waitFor(() => chunks.length > 10, 'silence after the helper died')
+  chunks.slice(1).forEach((chunk, i) => {
+    assert.ok(Math.abs(chunk.capturedAt - chunks[i].capturedAt - 40) < 0.5, 'silence continues the timeline')
+    assert.equal(chunk.data.byteLength, 1920 * 8)
+  })
+  assert.equal(errors.length, 1)
+  assert.match(errors[0], /Audio capture ended unexpectedly \(3\)/)
+  audio.close()
+  const count = chunks.length
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.equal(chunks.length, count, 'nothing follows close')
+})
+
+test('audio that FFmpeg does not read is bounded, and devices that do not open say why', async () => {
+  const flood = await fakeHelper('flooding-helper', `send(1, now(), 'ready'); for (let i = 0; i < 200; i++) send(0, now() + i * 40, Buffer.alloc(1920 * 8))`)
+  const errors = []
+  let accepted = 0
+  const audio = new NativeAudio(flood, systemOnly, { mic: null })
+  audio.connect({ write: () => { accepted++; return new Promise(() => {}) }, onError: message => errors.push(message) })
+  await waitFor(() => errors.length, 'the queue limit')
+  assert.match(errors[0], /Audio cannot keep up/)
+  assert.ok(accepted * 1920 * 8 <= 2_000_000)
+  audio.close()
+  for (const [text, expected] of [['mic 0x80070490', /microphone is unavailable \(not connected\)/], ['mic 0x80070005', /blocked in the Windows privacy settings/],
+    ['system 0x80070490', /System audio capture is unavailable .* Turn off System audio/]]) {
+    const failing = new NativeAudio(await fakeHelper(`failing-${text.slice(-3)}-${text.slice(0, 3)}`, `process.stderr.write('${text}\\n', () => process.exit(31))`), systemOnly, { mic: null })
+    await assert.rejects(failing.ready, expected)
+  }
+  assert.throws(() => new NativeAudio([helper], { ...rawMic, micRawInput: false }, { mic: 'default' }), /microphone settings changed/, 'processing is never dropped silently')
+})
+
+/** The real helper on this machine's default output, or undefined after skipping. */
+async function realAudio(t) {
+  if (process.platform !== 'win32' || !(await fs.stat(helper).catch(() => null))) { t.skip('The native helper is not built'); return }
+  const audio = new NativeAudio([helper], systemOnly, { mic: null })
+  const error = await audio.ready.then(() => undefined, reason => reason)
+  if (error) { t.skip(`No system audio on this machine: ${error.message}`); return }
+  return audio
+}
+
+test('the helper writes system audio as continuous blocks whether or not anything plays, and exits when told or orphaned', async t => {
+  const audio = await realAudio(t)
+  if (!audio) return
+  const chunks = []
+  audio.connect({ write: async chunk => { chunks.push({ at: chunk.capturedAt, bytes: chunk.data.byteLength, late: performance.timeOrigin + performance.now() - chunk.capturedAt }) }, onError: assert.fail })
+  await new Promise(resolve => setTimeout(resolve, 2000))
+  audio.close()
+  assert.ok(chunks.length >= 45, `${chunks.length} blocks of 40 ms in 2 s`)
+  chunks.slice(1).forEach((chunk, i) => assert.ok(Math.abs(chunk.at - chunks[i].at - 40) < 0.5))
+  assert.ok(chunks.every(chunk => chunk.bytes === 1920 * 8 && chunk.late > 0 && chunk.late < 1000))
+  const { spawn } = require('node:child_process')
+  // The parent it watches dies while its own input stays open, as when Electron crashes.
+  const parent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { windowsHide: true })
+  const orphan = spawn(helper, ['--audio', String(parent.pid), '48000', '2', '1', '1', 'off', '1'], { windowsHide: true })
+  const exited = new Promise(resolve => orphan.on('close', resolve))
+  orphan.stdout.once('data', () => parent.kill())
+  orphan.stdout.resume()
+  assert.equal(await Promise.race([exited, new Promise(resolve => setTimeout(() => resolve('still running'), 5000))]), 0)
 })
 
 // ---- Finalize: MP4 on a clean stop ----
@@ -961,6 +1093,51 @@ test('a recording is ready at its first packet, before a progress report, and st
   assert.equal(saved.warning, undefined)
   assert.equal((await probeMedia(saved.path)).video.codec, 'h264')
   assert.deepEqual(errors, [])
+})
+
+test('a GPU recording with helper audio keeps sound and picture the same length across a pause, and survives the helper dying', async t => {
+  const displays = await gpuDisplays(t)
+  const target = displays.find(d => d.encoders?.h264?.length)
+  if (!target) return
+  const folder = path.join(output, 'helper-audio-run')
+  await fs.rm(folder, { recursive: true, force: true })
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const record = async (audio, errors, during) => {
+    const recorder = new NativeRecorder({ display: target, family: target.encoders.h264[0] },
+      { ...defaults, outputFolder: folder, systemAudio: true, frameRate: 60 }, () => {}, message => errors.push(message), helper, undefined, audio)
+    await recorder.startSegment()
+    await recorder.waitUntilReady()
+    await during(recorder)
+    const saved = await recorder.stop()
+    const packets = await runFfmpeg(['-v', 'error', '-i', saved.path, '-map', '0:a', '-c', 'copy', '-f', 'framecrc', '-'])
+    const times = packets.split('\n').filter(line => /^0,/.test(line)).map(line => Number(line.split(',')[1]) / 48000)
+    times.forEach((time, i) => assert.ok(i === 0 || time > times[i - 1], 'audio timestamps increase'))
+    return { saved, audioSeconds: times[times.length - 1] - times[0] }
+  }
+  const audio = await realAudio(t)
+  if (!audio) return
+  const errors = []
+  const paused = await record(audio, errors, async recorder => {
+    await wait(1500)
+    await recorder.pause()
+    await wait(700)
+    await recorder.startSegment()
+    await recorder.waitUntilReady()
+    await wait(1500)
+  })
+  assert.deepEqual(errors, [])
+  assert.equal(paused.saved.warning, undefined)
+  assert.ok(Math.abs(paused.audioSeconds - paused.saved.stats.seconds) < 0.4, `${paused.audioSeconds} s of audio for ${paused.saved.stats.seconds} s`)
+  const second = await realAudio(t)
+  const killed = await record(second, errors, async () => {
+    await wait(1000)
+    second.child.kill()
+    await waitFor(() => errors.length, 'the failure to be reported')
+    await wait(500)
+  })
+  assert.match(errors.join(), /Audio capture ended unexpectedly/)
+  assert.equal(killed.saved.warning, undefined, 'FFmpeg still handles q; a forced end would leave a warning')
+  assert.ok(Math.abs(killed.audioSeconds - killed.saved.stats.seconds) < 0.4)
 })
 
 test('a recording with Media Foundation preferred captures on h264_mf and its sidecar names it', async t => {

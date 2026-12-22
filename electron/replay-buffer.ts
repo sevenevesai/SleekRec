@@ -7,6 +7,7 @@ import { FramePacingMeter } from './frame-pacing'
 import { audioTrackArgs } from './finalize'
 import { runFfmpeg } from './ffmpeg'
 import { probeMedia } from './media-probe'
+import { NativeAudio } from './native-audio'
 
 /** Replay segments live here, beside the recordings, so saving never crosses volumes. */
 export const REPLAY_DIRECTORY = '.sleekrec-replay'
@@ -58,8 +59,9 @@ export class ReplayBuffer {
 
   constructor(private target: CaptureTarget, private settings: AppSettings,
     private onStatus: (bufferedSeconds: number) => void, private onError: (message: string) => void,
-    private launcher?: string) {
+    private launcher?: string, private audio?: NativeAudio) {
     this.info = captureInfo(target, settings, 'replay')
+    audio?.connect({ write: chunk => this.writeAudio(chunk), onError })
     this.folder = path.join(settings.outputFolder, REPLAY_DIRECTORY, this.id.slice(0, 8))
   }
 
@@ -95,6 +97,10 @@ export class ReplayBuffer {
 
   writeAudio(chunk: PCMChunk): Promise<void> {
     return this.capture ? this.capture.writeAudio(chunk) : Promise.resolve()
+  }
+
+  setMicGain(gain: number): void {
+    this.audio?.setMicGain(gain)
   }
 
   /** Serialized: concurrent reads would parse the same appended bytes twice. */
@@ -202,7 +208,9 @@ export class ReplayBuffer {
       const measured = pacing.snapshot()
       const stats: RecordingStats = { frames: measured.frames, seconds: probe.seconds, fps: measured.averageFps,
         bytes: (await fs.stat(output)).size, speed: 1, pacing: measured }
-      const result: SavedRecording = { path: output, info: this.info, stats }
+      const oldest = Date.now() - probe.seconds * 1000
+      const warnings = this.audio?.warnings.filter(warning => warning.at >= oldest).map(warning => warning.text) ?? []
+      const result: SavedRecording = { path: output, info: this.info, stats, ...(warnings.length ? { warning: warnings.join(' ') } : {}) }
       await fs.writeFile(`${output}.json`, JSON.stringify(result, null, 2)).catch(() => {})
       return result
     } catch (error) {
@@ -219,6 +227,7 @@ export class ReplayBuffer {
     if (!this.stopping) {
       this.stopping = (async () => {
         await this.capture?.stop().catch(() => {}) // A capture that already failed has reported its error.
+        this.audio?.close()
         await this.readList()
         clearInterval(this.poll)
         await Promise.allSettled([...this.saves])

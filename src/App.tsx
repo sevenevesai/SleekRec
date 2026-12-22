@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { CaptureAudio } from './capture-audio'
+import { nativeAudioRequest } from './native-audio-request'
 import { CaptureSource, CaptureInfo, CaptureRegion, JobProgress, LibraryEntry, MediaDetails, NativeCapabilities, RecordingStats,
   SavedRecording, SourceRef, captureBitrate, captureEngineForSource, defaultCompression, defaultHotkeys, encoderLabels, gpuSupport, qualityPresets,
   errorMessage, requestedFps, screenAtPoint, selectEncoder, shouldShowDiscordNudge, COMMUNITY_URL } from './recording'
@@ -25,6 +26,22 @@ const initialSettings: AppSettings = { outputFolder: '', qualityPreset: 'medium'
   micTrack: 'mixed', hotkeys: { ...defaultHotkeys }, replaySeconds: 120, replayAutoArm: false, startMinimized: false,
   closeToTray: false, launchAtLogin: false, lastSource: null, launchCount: 0, discordNudgeSeen: true, encoderPreference: 'auto', mp4MaxGB: 16, afterRecording: 'none',
   compression: { ...defaultCompression }, fitTargetMB: 50, recycleMasterAfterCompress: false }
+
+type SetMicGain = (gain: number) => void
+
+/**
+ * Opens a GPU recording's audio here unless the helper can capture it. `ipc` goes to main with the
+ * start; `micGain` changes the microphone's gain once the session with that id runs.
+ */
+async function openGpuAudio(audio: CaptureAudio, settings: AppSettings, sourceId: string, onError: (error: unknown) => void) {
+  const request = await nativeAudioRequest(settings, () => navigator.mediaDevices.enumerateDevices())
+  if (!request) await audio.open(settings, undefined, sourceId)
+  const micGain = (id: string): SetMicGain | null => {
+    if (request) return request.mic === null ? null : gain => { window.electronAPI.nativeMicGain(id, gain).catch(onError) }
+    return audio.setMicGain
+  }
+  return { ipc: request ? { audio: request } : {}, micGain }
+}
 
 function sourceLabel(source: CaptureSource, options: NativeOptions): string {
   if (options.region) return `${options.region.width}×${options.region.height} area of ${source.name}`
@@ -77,7 +94,8 @@ function MainApp() {
   const sessionRef = useRef<Session | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const audioRef = useRef<CaptureAudio | null>(null)
-  const micGainRef = useRef<GainNode | null>(null)
+  /** Null without a microphone. */
+  const setMicGainRef = useRef<SetMicGain | null>(null)
   const micVolumeRef = useRef(0.8)
   const isMicMutedRef = useRef(false)
   const isPausedRef = useRef(false)
@@ -91,6 +109,7 @@ function MainApp() {
   const settingsRef = useRef(settings)
   const replayRef = useRef<Replay | null>(null)
   const replayAudioRef = useRef<CaptureAudio | null>(null)
+  const setReplayMicGainRef = useRef<SetMicGain | null>(null)
   const disarmingRef = useRef<Promise<void> | null>(null)
   const resumeReplayRef = useRef<SourceRef | null>(null)
   const startRef = useRef<(source: CaptureSource, options?: NativeOptions, origin?: Session['origin']) => Promise<void>>(async () => {})
@@ -102,7 +121,7 @@ function MainApp() {
 
   const syncTimer = useCallback(() => {
     window.electronAPI.syncTimer({ timer: timerRef.current, isPaused: isPausedRef.current,
-      isMicMuted: isMicMutedRef.current, hasMic: !!micGainRef.current })
+      isMicMuted: isMicMutedRef.current, hasMic: !!setMicGainRef.current })
   }, [])
   const releaseMedia = useCallback(() => {
     if (intervalRef.current) clearInterval(intervalRef.current)
@@ -111,7 +130,7 @@ function MainApp() {
     streamRef.current = null
     audioRef.current?.close()
     audioRef.current = null
-    micGainRef.current = null
+    setMicGainRef.current = null
     isMicMutedRef.current = false
     isPausedRef.current = false
     sessionRef.current = null
@@ -138,6 +157,7 @@ function MainApp() {
     // Taken now: a new arm may replace the ref before this disarm finishes.
     const audio = replayAudioRef.current
     replayAudioRef.current = null
+    setReplayMicGainRef.current = null
     const done = (async () => {
       // FFmpeg must handle q while PCM still flows, as with a paused segment.
       await window.electronAPI.replayDisarm(current.id).catch(e => setError(`Instant replay: ${errorMessage(e)}`))
@@ -236,11 +256,17 @@ function MainApp() {
   }, [fail, syncTimer])
 
   const handleMicToggle = useCallback(() => {
-    if (!micGainRef.current) return
+    if (!setMicGainRef.current) return
     isMicMutedRef.current = !isMicMutedRef.current
-    micGainRef.current.gain.value = isMicMutedRef.current ? 0 : micVolumeRef.current
+    setMicGainRef.current(isMicMutedRef.current ? 0 : micVolumeRef.current)
     syncTimer()
   }, [syncTimer])
+  // Settings stays usable while replay is armed, and a hotkey can start a recording behind it.
+  useEffect(() => {
+    micVolumeRef.current = settings.micVolume
+    if (!isMicMutedRef.current) setMicGainRef.current?.(settings.micVolume)
+    setReplayMicGainRef.current?.(settings.micVolume)
+  }, [settings.micVolume])
 
   const handleHotkeyRecord = useCallback(async (cursor?: { x: number; y: number }) => {
     if (sessionRef.current) { void stopRef.current(); return }
@@ -391,10 +417,12 @@ function MainApp() {
       const audio = new CaptureAudio()
       audioRef.current = audio
       let captureInfo: CaptureInfo
+      let setMicGain: SetMicGain | null = null
       if (native) {
-        await audio.open(current, undefined, source.id)
-        const prepared = await window.electronAPI.prepareNative(source.id, options)
+        const { ipc, micGain } = await openGpuAudio(audio, current, source.id, e => setError(`Microphone volume: ${errorMessage(e)}`))
+        const prepared = await window.electronAPI.prepareNative(source.id, { ...options, ...ipc })
         sessionRef.current = { id: prepared.id, engine: 'native', origin }
+        setMicGain = micGain(prepared.id)
         await audio.startPCM(prepared.id, e => fail(e.message))
         await window.electronAPI.nativeReady(prepared.id)
         captureInfo = prepared.info
@@ -410,6 +438,7 @@ function MainApp() {
         track.contentHint = 'motion'
         track.onended = () => fail('The selected capture source has closed.')
         await audio.open(current, desktop)
+        setMicGain = audio.setMicGain
         const tracks = track.getSettings()
         const width = tracks.width || 1920
         const height = tracks.height || 1080
@@ -459,7 +488,7 @@ function MainApp() {
         recorder.start(1000)
       }
       rememberSource(source, options)
-      micGainRef.current = audio.micGain
+      setMicGainRef.current = setMicGain
       micVolumeRef.current = current.micVolume
       isMicMutedRef.current = false
       isPausedRef.current = false
@@ -511,10 +540,11 @@ function MainApp() {
     const audio = new CaptureAudio()
     let armedId: string | undefined
     try {
-      await audio.open(settingsRef.current, undefined, source.id)
-      const armed = await window.electronAPI.replayArm(source.id, options)
+      const { ipc, micGain } = await openGpuAudio(audio, settingsRef.current, source.id, e => setError(`Microphone volume: ${errorMessage(e)}`))
+      const armed = await window.electronAPI.replayArm(source.id, { ...options, ...ipc })
       armedId = armed.id
       replayAudioRef.current = audio
+      setReplayMicGainRef.current = micGain(armed.id)
       await audio.startPCM(armed.id, e => {
         if (replayRef.current?.id !== armed.id) return
         setError(`Instant replay stopped: ${e.message}`)
@@ -532,6 +562,7 @@ function MainApp() {
       if (armedId) await window.electronAPI.replayDisarm(armedId).catch(() => {})
       audio.close()
       replayAudioRef.current = null
+      setReplayMicGainRef.current = null
     } finally {
       operationRef.current = false
       setBusy('')

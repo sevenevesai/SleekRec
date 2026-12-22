@@ -129,7 +129,7 @@ needed **Open Anyway**, do not update themselves: download the new release inste
 flowchart LR
   ui["Renderer<br/>sources, recordings, trim, settings, audio graph"]
   main["Electron main process<br/>sessions, disk checks, hotkeys, tray, jobs, updates"]
-  helper["Windows helper<br/>DXGI adapters, window frames, clipboard"]
+  helper["Windows helper<br/>DXGI adapters, window frames, audio capture, clipboard"]
   gpu["GPU engine<br/>FFmpeg ddagrab to NVENC / AMF / QSV / MF"]
   replay["Instant replay<br/>segment ring"]
   web["Browser engine<br/>MediaRecorder to FFmpeg remux"]
@@ -139,6 +139,7 @@ flowchart LR
   main --> gpu
   main --> replay
   main --> web
+  helper -- "PCM audio" --> main
   helper --> gpu
   gpu --> files
   replay --> files
@@ -147,14 +148,16 @@ flowchart LR
 ```
 
 - **Renderer** [React, TypeScript, Tailwind]: the source picker, recordings panel, trim editor,
-  settings, Chromium's MediaRecorder for browser capture, and a Web Audio graph that turns system
-  audio and the microphone into one to three PCM tracks through an AudioWorklet. The overlay,
+  settings, Chromium's MediaRecorder for browser capture, and a Web Audio graph that mixes audio for
+  browser recordings and for GPU recordings that use Chromium's microphone processing. The overlay,
   toast and area picker are separate static pages.
+- **Windows helper** [C++]: lists displays and window frames, launches FFmpeg in a job that ends with
+  the app, and captures system audio and a raw microphone through WASAPI for GPU recordings.
 - **Main process** [Electron, TypeScript]: settings, one recording session at a time, instant
   replay, free-space checks, global hotkeys, the tray, one export or trim job at a time, a range-
   serving media protocol for previews, and the GitHub Releases updater (electron-updater).
 - **GPU engine** [FFmpeg 6.1.1, four small patches]: `ddagrab` desktop duplication on the
-  adapter that owns the display, encoded on that adapter, with the renderer's PCM muxed in live;
+  adapter that owns the display, encoded on that adapter, with timestamped PCM muxed in live;
   MKV parts on disk, an MP4 on a clean stop.
 - **Browser engine** [FFmpeg]: streams MediaRecorder chunks to disk in order, then remuxes H.264
   into MP4 or keeps VP9 as WebM.
@@ -209,6 +212,7 @@ the FFmpeg 6.1 workarounds are in [docs/recording.md](docs/recording.md).
 |---|---|
 | [Recording engines](docs/recording.md) | Engine selection, audio tracks, stop ordering, MP4 finalize, pause and recovery, tests and remaining validation |
 | [GPU capture](docs/gpu-capture.md) | Adapter selection, NVENC/AMF/Quick Sync/Media Foundation encoding, areas and window areas |
+| [Native audio](docs/native-audio.md) | System audio and raw microphone capture in the Windows helper: timeline, devices, failure handling |
 | [Instant replay](docs/instant-replay.md) | The segment ring, saving, disk bounds and its interplay with recording |
 | [Recordings, trim and export](docs/library-and-editing.md) | The recordings panel, thumbnails, recovery, trim, fit-to-size and export |
 | [Hotkeys, tray and startup](docs/hotkeys-and-tray.md) | Global hotkeys, the remembered source, toasts, the tray and launch options |

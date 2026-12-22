@@ -13,7 +13,8 @@ decision is taken afterwards with measurements.
 | GPU video capture and encode (ddagrab, NVENC/AMF/QSV/MF) | FFmpeg child process | No |
 | MP4 finalize, export, trim, fit-to-size, replay segments | FFmpeg child processes | No |
 | Display and window enumeration, job object, clipboard copy | `native/windows-displays.cpp` | No |
-| System audio loopback and microphone | Chromium (`src/capture-audio.ts`, `src/pcm-worklet.js`), PCM over IPC to a named pipe | Yes |
+| System audio loopback and raw microphone on the GPU engine | Native helper ([native-audio.md](native-audio.md)) | No |
+| Processed microphone; all audio of the browser engine | Chromium (`src/capture-audio.ts`, `src/pcm-worklet.js`), PCM over IPC to a named pipe | Yes |
 | Source thumbnails and source IDs | `desktopCapturer` | Yes |
 | Browser engine (windows, macOS, Linux) | `MediaRecorder` in Chromium | Yes |
 | Overlay, toast, frame, region windows | transparent, click-through, capture-excluded `BrowserWindow`s | Needs equivalents |
@@ -32,7 +33,7 @@ has the idle CPU and working-set history.
 
 Electron also causes two engine oddities, both in audio: desktop loopback must carry a 16x16
 companion video track, and an audio-only request terminates the renderer on Electron 29 to 44
-(`recording.md`, "Audio"). A recording therefore needs a live renderer for its whole duration.
+(`recording.md`, "Audio"). Since 2026-12-22 only recordings that keep renderer audio meet them.
 
 ## Options
 
@@ -65,8 +66,9 @@ Stay on Electron now. Move the three Chromium-bound engine pieces into the nativ
 a product gain by itself and together they remove every reason the engine needs Chromium on
 Windows.
 
-1. **Native audio capture.** WASAPI loopback and microphone in the helper, writing PCM straight
-   to the existing named pipe. Removes the companion video track, the renderer-kill hazard and the
+1. **Native audio capture.** Built for system audio and a raw microphone; main still writes the named
+   pipe ([native-audio.md](native-audio.md)). Left: echo cancellation, noise suppression and gain
+   control for a processed microphone, and a recording lifecycle that outlives the renderer. Removes the companion video track, the renderer-kill hazard and the
    IPC hop from the audio path; lets a recording run with the main window destroyed; is the
    prerequisite for per-app audio (roadmap "Later"). Highest value, highest care: sync, mic
    mute, separate tracks and the bounded-queue rules in `recording.md` must hold.

@@ -1,8 +1,8 @@
 import { ipcRenderer, contextBridge } from 'electron'
-import type { CaptureInfo, CaptureRegion, CaptureSource, ExportRequest, JobProgress, PCMChunk, RecordingStats, SavedRecording, SourceScope } from '../src/recording'
+import type { CaptureInfo, CaptureRegion, CaptureSource, ExportRequest, JobProgress, NativeAudioRequest, PCMChunk, RecordingStats, SavedRecording, SourceScope } from '../src/recording'
 
 type TimerState = { timer: number; isPaused: boolean; isMicMuted: boolean; hasMic: boolean }
-type NativeOptions = { region?: CaptureRegion; windowArea?: boolean }
+type NativeOptions = { region?: CaptureRegion; windowArea?: boolean; audio?: NativeAudioRequest }
 
 function listen<T extends unknown[]>(channel: string, callback: (...args: T) => void): () => void {
   const handler = (_event: Electron.IpcRendererEvent, ...args: unknown[]) => callback(...args as T)
@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   prepareNative: (sourceId: string, options?: NativeOptions) => ipcRenderer.invoke('prepare-native', sourceId, options),
   nativeReady: (id: string) => ipcRenderer.invoke('native-ready', id),
   nativeAudio: (id: string, chunk: PCMChunk) => ipcRenderer.invoke('native-audio', id, chunk),
+  nativeMicGain: (id: string, gain: number) => ipcRenderer.invoke('native-mic-gain', id, gain),
   nativePause: (id: string) => ipcRenderer.invoke('native-pause', id),
   nativeResume: (id: string) => ipcRenderer.invoke('native-resume', id),
   nativeStop: (id: string) => ipcRenderer.invoke('native-stop', id),

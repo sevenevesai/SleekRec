@@ -4,7 +4,7 @@ import type { AppSettings as Settings, CaptureInfo, CaptureRegion, CaptureSource
   RecordingStats, SavedRecording } from './recording'
 
 export type TimerState = { timer: number; isPaused: boolean; isMicMuted: boolean; hasMic: boolean }
-export type NativeOptions = { region?: CaptureRegion; windowArea?: boolean }
+export type NativeOptions = { region?: CaptureRegion; windowArea?: boolean; audio?: import('./recording').NativeAudioRequest }
 export type RegionInit = { width: number; height: number; scaleFactor: number;
   windows: { title: string; x: number; y: number; width: number; height: number }[] }
 declare global {
@@ -19,6 +19,7 @@ declare global {
       prepareNative: (sourceId: string, options?: NativeOptions) => Promise<{ id: string; info: CaptureInfo }>
       nativeReady: (id: string) => Promise<void>
       nativeAudio: (id: string, chunk: PCMChunk) => Promise<void>
+      nativeMicGain: (id: string, gain: number) => Promise<void>
       nativePause: (id: string) => Promise<void>
       nativeResume: (id: string) => Promise<void>
       nativeStop: (id: string) => Promise<SavedRecording>

@@ -292,6 +292,12 @@ export interface JobProgress {
   fraction: number
 }
 
+/** Asks main to capture a GPU recording's audio in the Windows helper instead of the renderer. */
+export interface NativeAudioRequest {
+  /** `default`, `communications` or `name:<Windows device name>`; null without a microphone. */
+  mic: string | null
+}
+
 export interface PCMChunk {
   /** Interleaved float32 samples; with several tracks, one equal-sized block per track. */
   data: ArrayBuffer

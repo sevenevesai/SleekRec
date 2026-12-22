@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstring>
 
+int captureAudio(int argc, wchar_t** argv); // audio-capture.cpp
+
 static std::wstring quote(const wchar_t* value) {
     std::wstring result = L"\"";
     unsigned slashes = 0;
@@ -195,6 +197,7 @@ static int copyFiles(int argc, wchar_t** argv) {
 int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && std::wstring(argv[1]) == L"--run") return runRecorder(argc, argv, NORMAL_PRIORITY_CLASS);
     if (argc > 1 && std::wstring(argv[1]) == L"--run-above-normal") return runRecorder(argc, argv, ABOVE_NORMAL_PRIORITY_CLASS);
+    if (argc > 1 && std::wstring(argv[1]) == L"--audio") return captureAudio(argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"--copy-files") return copyFiles(argc, argv);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (argc > 1 && std::wstring(argv[1]) == L"--windows") return locateWindows(argc, argv);

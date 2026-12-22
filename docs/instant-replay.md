@@ -37,7 +37,8 @@ capture. Windows suppresses notifications during fullscreen games, so replay doe
 - Disk: replay length plus the margin, times the bitrate; the 512 MB free-space floor disarms
   replay with a visible error.
 - Turning replay off stops FFmpeg with `q` while PCM still flows, waits for pending saves, then
-  deletes the session folder. Main keeps routing audio to a stopping buffer until FFmpeg exits,
+  deletes the session folder. With helper audio ([native-audio.md](native-audio.md)) the buffer closes
+  its audio itself after FFmpeg exits. With renderer audio, main keeps routing audio to a stopping buffer until FFmpeg exits,
   and `replay-disarm` waits for a buffer main is already stopping (low disk), so the renderer
   never closes its audio first. Quitting or closing the window asks the renderer to turn replay
   off for the same reason; main stops the buffer itself only when no renderer is left.

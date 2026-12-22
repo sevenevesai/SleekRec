@@ -4,9 +4,9 @@ const path = require('node:path')
 
 if (process.platform !== 'win32') process.exit(0)
 const root = path.resolve(__dirname, '..')
-const source = path.join(root, 'native', 'windows-displays.cpp')
+const sources = ['windows-displays.cpp', 'audio-capture.cpp'].map(name => path.join(root, 'native', name))
 const output = path.join(root, 'native', 'bin', 'windows-displays.exe')
-if (fs.existsSync(output) && fs.statSync(output).mtimeMs >= fs.statSync(source).mtimeMs) process.exit(0)
+if (fs.existsSync(output) && sources.every(source => fs.statSync(output).mtimeMs >= fs.statSync(source).mtimeMs)) process.exit(0)
 const vswhere = path.join(process.env['ProgramFiles(x86)'], 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
 try {
   const installation = execFileSync(vswhere, ['-latest', '-products', '*', '-requires',
@@ -17,7 +17,7 @@ try {
   const setup = path.join(installation, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat')
   // Only compilation runs in cmd; filesystem operations above use Node APIs.
   const batch = path.join(path.dirname(output), 'compile.cmd')
-  fs.writeFileSync(batch, `@echo off\r\ncall "${setup}" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /EHsc /O2 /MT /std:c++17 "${source}" /Fe:"${output}" /Fo:"${output}.obj" /link dxgi.lib dwmapi.lib user32.lib\r\n`)
+  fs.writeFileSync(batch, `@echo off\r\ncall "${setup}" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /EHsc /O2 /MT /std:c++17 ${sources.map(source => `"${source}"`).join(' ')} /Fe:"${output}" /Fo:"${path.dirname(output)}\\\\" /link dxgi.lib dwmapi.lib user32.lib ole32.lib\r\n`)
   execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${batch}"`],
     { cwd: root, stdio: 'inherit', windowsHide: true, windowsVerbatimArguments: true })
 } catch (error) {

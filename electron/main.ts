@@ -10,13 +10,14 @@ import { AppSettings, CaptureInfo, CaptureRegion, CaptureSource, ExportRequest, 
   qualityPresets } from '../src/recording'
 import { CaptureTarget, NativeRecorder, WindowLocation, listNativeDisplays, listWindowRects, locateNativeWindows } from './native-recorder'
 import { ReplayBuffer, removeStaleReplayBuffers } from './replay-buffer'
+import { NativeAudio } from './native-audio'
 import { forgetEncoders, withEncoders } from './gpu-capture'
 import { BrowserRecorder } from './browser-recorder'
 import { JobOptions, compressRecording, exportRecording, fitToSize, grabFrame, keyframeTimes, trimRecording } from './export-recording'
 import { JobQueue, automaticRequest } from './job-queue'
 import { probeMedia } from './media-probe'
 import { DerivedSidecar, firstLine, libraryPath, listLibrary, recoverUnfinished, recycleMasterAfterCopy, uniqueOutput } from './library'
-import { isCommunityUrl, normalizeSettings, parseExportRequest } from './settings'
+import { isCommunityUrl, normalizeSettings, parseExportRequest, parseNativeAudioRequest } from './settings'
 import { HotkeyStatus, applyHotkeys, releaseHotkeys } from './hotkeys'
 import { AppTray, TrayMode, appIcon } from './tray'
 import { updateOnQuit } from './auto-update'
@@ -670,15 +671,24 @@ function describeSource(info: CaptureInfo, source: CaptureSource, settings: AppS
   Object.assign(info, { sourceId: source.id, sourceName: source.name, appVersion: app.getVersion(), qualityPreset: settings.qualityPreset })
 }
 
+/** Opens the audio devices in the helper when the renderer asks for that; otherwise the renderer sends PCM. */
+function startNativeAudio(settings: AppSettings, options: unknown): NativeAudio | undefined {
+  const request = parseNativeAudioRequest(options)
+  return request && new NativeAudio([displayHelper], settings, request, (text, tone) => toast(text, tone, 6000))
+}
+
 ipcMain.handle('prepare-native', async (_event, sourceId: unknown, options: unknown) => {
   await claimRecording()
   // Local reference: renderer death can release the session (nativeRecorder = null) mid-start,
   // and this handler must still abort the recorder it created.
   let recorder: NativeRecorder | undefined
+  let audio: NativeAudio | undefined
   try {
     const settings = loadSettings()
+    audio = startNativeAudio(settings, options) // First: the devices open during the lookup below.
     const { target, source } = await resolveTarget(sourceRef(sourceId, options), settings)
     stopRecordingDiskWatch = await watchDisk(settings.outputFolder, message => send('recording-error', message))
+    await audio?.ready
     recorder = new NativeRecorder(target, settings,
       stats => {
         send('recording-stats', stats)
@@ -689,7 +699,7 @@ ipcMain.handle('prepare-native', async (_event, sourceId: unknown, options: unkn
         forgetEncoders(target.display.luid)
         send('recording-error', message)
       }, displayHelper,
-      fraction => send('finalize-progress', fraction))
+      fraction => send('finalize-progress', fraction), audio)
     nativeRecorder = recorder
     describeSource(recorder.info, source, settings)
     await recorder.startSegment()
@@ -699,6 +709,7 @@ ipcMain.handle('prepare-native', async (_event, sourceId: unknown, options: unkn
     return { id: recorder.id, info: recorder.info }
   } catch (error) {
     await recorder?.abort()
+    audio?.close()
     if (!nativeRecorder || nativeRecorder === recorder) releaseRecording()
     throw error
   }
@@ -721,6 +732,7 @@ function browserSession(id: string): BrowserRecorder {
 
 ipcMain.handle('native-ready', (_event, id: string) => captureSession(id).waitUntilReady())
 ipcMain.handle('native-audio', (_event, id: string, chunk: PCMChunk) => captureSession(id).writeAudio(chunk))
+ipcMain.handle('native-mic-gain', (_event, id: string, gain: unknown) => captureSession(id).setMicGain(Number(gain)))
 ipcMain.handle('native-pause', (_event, id: string) => nativeSession(id).pause())
 ipcMain.handle('native-resume', async (_event, id: string) => {
   const recorder = nativeSession(id)
@@ -742,18 +754,21 @@ ipcMain.handle('replay-arm', async (_event, sourceId: unknown, options: unknown)
   // An automatic job keeps running beside replay, as a manual one may once replay is on.
   if (recordingBusy || queue.manualRunning) throw new Error('Finish the current recording or export first')
   replayArming = true
+  let audio: NativeAudio | undefined
   try {
     // A buffer still stopping may be finishing a save from its folder; let it end first. With
     // none alive, leftovers from a crash or a failed delete are safe to remove.
     await Promise.allSettled([...stoppingReplays].map(stopping => stopping.stop()))
     const settings = loadSettings()
     await removeStaleReplayBuffers(settings.outputFolder)
+    audio = startNativeAudio(settings, options)
     const { target, source } = await resolveTarget(sourceRef(sourceId, options), settings)
+    await audio?.ready
     const buffer = new ReplayBuffer(target, settings, seconds => send('replay-status', seconds),
       message => {
         forgetEncoders(target.display.luid)
         send('replay-error', message)
-      }, displayHelper)
+      }, displayHelper, audio)
     describeSource(buffer.info, source, settings)
     replayBuffer = buffer
     try {
@@ -768,6 +783,9 @@ ipcMain.handle('replay-arm', async (_event, sourceId: unknown, options: unknown)
     }
     updateTray()
     return { id: buffer.id, info: buffer.info }
+  } catch (error) {
+    audio?.close()
+    throw error
   } finally {
     replayArming = false
   }

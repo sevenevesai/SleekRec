@@ -2,7 +2,7 @@ import workletUrl from './pcm-worklet.js?url'
 import { AppSettings, audioTrackTitles, qualityPresets } from './recording'
 
 export class CaptureAudio {
-  micGain: GainNode | null = null
+  private micGain: GainNode | null = null
   context: AudioContext | null = null
   output: MediaStream | null = null
   private streams: MediaStream[] = []
@@ -71,6 +71,12 @@ export class CaptureAudio {
       this.close()
       throw error
     }
+  }
+
+  /** Null without a microphone. The gain node feeds both the mix and the separate microphone track. */
+  get setMicGain(): ((gain: number) => void) | null {
+    const node = this.micGain
+    return node && (gain => { node.gain.value = gain })
   }
 
   async startPCM(id: string, onError: (error: Error) => void): Promise<void> {

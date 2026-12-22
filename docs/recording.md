@@ -72,6 +72,11 @@ timestamp rules that keep B-frames off: [gpu-capture.md](gpu-capture.md).
 
 ## Audio
 
+Windows GPU recordings and instant replay capture system audio, and a microphone with Raw input on,
+in the native helper: [native-audio.md](native-audio.md). A processed microphone, the browser engine,
+macOS and Linux use the renderer, described here. Both paths end in `CaptureProcess.writeAudio`, so
+packaging, timestamps, separate tracks and stop ordering below hold for both.
+
 `src/capture-audio.ts` keeps system audio and microphone mixing independent of native video.
 Electron 29 through 44 require desktop loopback to accompany a video track: requesting audio
 alone terminates the renderer ("bad IPC message, reason 263", electron#42765, measured on 29.4.6
@@ -88,9 +93,9 @@ drift, and a sample-count output timeline keeps AAC timestamps continuous. Prese
 samples; dropping silence shortens the audio timeline. Native capture encodes AAC while recording.
 
 **Separate microphone track** (GPU only; MediaRecorder writes one track). With system audio and
-the microphone on and `micTrack: 'separate'`, the worklet takes three inputs from the same graph:
-the mix, system audio, and the microphone after its gain node, so mute and volume apply to both
-the mix and the mic track. Each message holds one block per track, and each Matroska cluster
+the microphone on and `micTrack: 'separate'`, the capture side makes the mix, system audio, and the
+microphone after its gain (three worklet inputs from one graph, or one block in the helper), so mute
+and volume apply to both the mix and the mic track. Each message holds one block per track, and each Matroska cluster
 holds one SimpleBlock per track with one capture timestamp, so FFmpeg's per-track resampling makes
 identical corrections. Tracks are titled "Game + microphone", "Game", "Microphone"; only the mix
 is flagged default, so single-track players and chat apps play everything.
@@ -106,7 +111,8 @@ insert elapsed-time silence and block capture. The clock-drift regression test d
 
 Preset channel count/sample rate drives capture, AudioContext, PCM and AAC together. Mic raw
 input toggles echo cancellation, noise suppression and automatic gain together. Mic mute changes
-the GainNode gain; keep the graph connected. Gain/mute/volume callback values remain refs.
+the GainNode gain, or the helper's through `native-mic-gain`; keep the graph connected. A volume saved
+in Settings reaches a running recording or armed replay. Gain/mute/volume callback values remain refs.
 The settings meter owns a separate stream and cancels pending acquisition on modal close.
 
 ## Stop, pause and recovery
@@ -160,7 +166,7 @@ Pause finishes a part. Resume opens a new part with the frozen session settings.
 FFmpeg never encoded a frame is skipped at stop; a last segment that failed (a resume into
 exclusive fullscreen, a device loss) still saves the earlier parts, with a warning. A session
 closed while FFmpeg is starting (renderer death) stops that FFmpeg instead of orphaning it. Keep PCM flowing until FFmpeg exits; closing the input
-before it handles `q` can hang finalization. Forced termination after a timeout keeps the
+before it handles `q` can hang finalization. `NativeAudio.close()` therefore comes after FFmpeg's exit. Forced termination after a timeout keeps the
 partial files, and the recordings panel offers to recover them
 ([library-and-editing.md](library-and-editing.md)). MKV's periodic clusters improve
 recoverability but do not guarantee recovery of the last frames after a crash or disk failure.
@@ -218,9 +224,10 @@ clip's measured gaps and the unresolved original engine selection.
   duplicate stop, write failures, export overwrite rejection, continuous audio timestamps and
   clock drift; stored-settings and hotkey validation; GPU support, crops and capture graphs;
   every AMF/QSV/MF option present in the bundled encoders; three titled tracks with identical
-  timestamps; MP4 finalize and its MKV fallback; library kinds, path guards and recovery; fast
+  timestamps; which path captures audio, helper messages, bounds, device loss and helper death; MP4 finalize and its MKV fallback; library kinds, path guards and recovery; fast
   and exact trims; fit-to-size. With an encoder on this machine: Ultra 4:4:4 sample identity,
-  cropped capture through each working family, and a real instant-replay save.
+  cropped capture through each working family, a real instant-replay save, and a recording with helper
+  audio across a pause. Helper audio tests skip without an output device and never open a microphone.
 - `npm run test:recording`: Windows hardware smoke test through the app's UI; success prints
   `SMOKE PASS` after checking strictly increasing packet timestamps in every file. It records the
   first GPU screen at Ultra with system audio for 60 seconds, pause/resume, a Medium recording with

@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { AppSettings, CompressionOptions, ExportRequest, HotkeyAction, Hotkeys, SourceRef, compressionFpsCaps, compressionHeights,
+import { AppSettings, CompressionOptions, ExportRequest, HotkeyAction, Hotkeys, NativeAudioRequest, SourceRef, compressionFpsCaps, compressionHeights,
   defaultHotkeys, fitTargetRangeMB, isFitTargetMB, isValidHotkey, mp4LimitsGB, replayLengths } from '../src/recording'
 
 // Kept free of Electron imports so scripts/test-recording.cjs can check stored-settings handling.
@@ -56,6 +56,16 @@ export function parseExportRequest(input: unknown, fallback: CompressionOptions)
   if (request.mode !== 'fit') throw new Error('Invalid export mode')
   if (!isFitTargetMB(request.targetMB)) throw new Error(`Choose a whole size from ${fitTargetRangeMB.min} to ${fitTargetRangeMB.max} MB`)
   return { mode: 'fit', targetMB: request.targetMB }
+}
+
+/** The `audio` option of a GPU start; undefined when the renderer captures the audio itself. */
+export function parseNativeAudioRequest(options: unknown): NativeAudioRequest | undefined {
+  const { audio } = (options && typeof options === 'object' ? options : {}) as { audio?: unknown }
+  if (!audio || typeof audio !== 'object') return undefined
+  const { mic } = audio as { mic?: unknown }
+  if (mic === null) return { mic }
+  if (typeof mic === 'string' && /^(?:default|communications|name:[^\0]{1,300})$/.test(mic)) return { mic }
+  throw new Error('Invalid microphone')
 }
 
 /** The only targets the renderer may open in the browser: the seveneves.ai pages. */

@@ -37,7 +37,7 @@ automatic compression, MKV above a size limit, first-press hotkey start. Spec:
 [spec-encoder-compression-mkv-hotkey.md](spec-encoder-compression-mkv-hotkey.md); what is left
 before release: [plan-capture-options.md](plan-capture-options.md). Proposed, not started:
 [framework-evaluation.md](framework-evaluation.md) (keep Electron; move audio capture, thumbnails
-and window capture into the helper).
+and window capture into the helper; audio is built, see [native-audio.md](native-audio.md)).
 
 ## 1. Signed installer and package managers
 
@@ -91,7 +91,7 @@ them there.
   effects and keystroke display.
 - CLI: `SleekRec --record --screen 1 --seconds 30 --out <path>` with exit codes, so scripts and
   agents can drive it. The sidecar already gives them a machine-readable result.
-- Per-app audio through WASAPI process loopback; needs native code.
+- Per-app audio through WASAPI process loopback, in `native/audio-capture.cpp`.
 - AV1 capture (`av1_nvenc`, `av1_amf`, `av1_qsv`): needs the encoders in the trimmed FFmpeg, a
   third `NativeCodec`, and an RTX 40, RX 7000 or Arc card to validate on.
 - Cross-adapter encoding for hybrid laptops (panel on the iGPU, encode on the dGPU) through a

@@ -11,6 +11,7 @@ import { FramePacingMeter, framePacingArgs } from './frame-pacing'
 import { captureDeviceArgs, captureEncoderArgs, captureGraph, encoderName, openedExpectedAdapter } from './gpu-capture'
 import { GiB, audioTrackArgs, finalizeCapture, mp4Layout } from './finalize'
 import { probeMedia } from './media-probe'
+import { NativeAudio } from './native-audio'
 
 function runHelper<T>(helper: string, args: string[], fallback: T): Promise<T> {
   if (process.platform !== 'win32') return Promise.resolve(fallback)
@@ -318,8 +319,9 @@ export class NativeRecorder {
 
   constructor(private target: CaptureTarget, private settings: AppSettings,
     private onStats: (stats: RecordingStats) => void, private onError: (message: string) => void,
-    private launcher?: string, private onFinalizeProgress?: (fraction: number) => void) {
+    private launcher?: string, private onFinalizeProgress?: (fraction: number) => void, private audio?: NativeAudio) {
     this.info = captureInfo(target, settings)
+    audio?.connect({ write: chunk => this.writeAudio(chunk), onError })
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     this.folder = path.join(settings.outputFolder, `Recording_${stamp}_${this.id.slice(0, 8)}`)
   }
@@ -376,6 +378,10 @@ export class NativeRecorder {
     return this.capture ? this.capture.writeAudio(chunk) : Promise.resolve()
   }
 
+  setMicGain(gain: number): void {
+    this.audio?.setMicGain(gain)
+  }
+
   pause(): Promise<void> {
     const active = this.capture
     if (!active) return Promise.resolve()
@@ -402,6 +408,7 @@ export class NativeRecorder {
     // A failed last segment (a resume into exclusive fullscreen, a device loss) must not lose the
     // footage before it: keep every part that encoded frames and say what happened.
     const stopError = await this.pause().then(() => undefined, (error: unknown) => error)
+    this.audio?.close()
     const parts = this.parts.filter(file => (this.partFrames.get(file)?.() ?? 0) > 0)
     if (!parts.length) throw stopError ?? new Error('No recording was captured')
     const finalized = await finalizeCapture(parts, this.folder, {
@@ -417,7 +424,7 @@ export class NativeRecorder {
         pacing: this.pacing.snapshot() }
     }
     const warnings = [stopError && `The last segment ended with an error, so the recording ends there: ${String(stopError).split('\n')[0].slice(0, 200)}`,
-      finalized.warning].filter((text): text is string => !!text)
+      ...(this.audio?.warnings.map(warning => warning.text) ?? []), finalized.warning].filter((text): text is string => !!text)
     const result: SavedRecording = { path: output, info: this.info, stats: this.lastStats,
       ...(warnings.length ? { warning: warnings.join(' ') } : {}), ...(finalized.note ? { note: finalized.note } : {}) }
     await fs.writeFile(`${output}.json`, JSON.stringify(result, null, 2)).catch(() => {}) // Sidecar loss only costs panel details.
@@ -427,6 +434,7 @@ export class NativeRecorder {
   async abort(): Promise<void> {
     this.closed = true
     await this.pause().catch(() => {})
+    this.audio?.close()
     // Partial recordings are deliberately retained after a capture/startup failure.
   }
 }
