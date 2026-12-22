@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 // Windows runs the trimmed FFmpeg 6.1.1 from vendor/ffmpeg (scripts/ffmpeg/README.md): packaged
@@ -29,6 +30,11 @@ export function runFfmpeg(args: string[], timeout = 0, onStdout?: (data: Buffer)
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(new CancelledError()); return }
     const child = spawn(ffmpegBinary, ['-hide_banner', '-nostdin', ...args], { windowsHide: true })
+    // Only jobs (exports, trims, recoveries) pass a signal. They can start while a game runs, and use
+    // every core to decode and scale; below normal they take what is left.
+    if (signal && child.pid) {
+      try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* It has already exited. */ }
+    }
     let log = ''
     const append = (data: Buffer) => { log = (log + data.toString()).slice(-24_000) }
     child.stdout.on('data', onStdout || append)

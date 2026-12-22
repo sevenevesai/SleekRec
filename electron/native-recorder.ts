@@ -80,7 +80,8 @@ export interface CaptureProcessOptions {
 
 /**
  * One FFmpeg capture: ddagrab video on the GPU plus timestamped PCM over a named pipe.
- * `ready` resolves at the first encoded frame; stop sends q and waits for the drain.
+ * `ready` resolves at the first encoded frame, or at the first progress report without `pacing`;
+ * stop sends q and waits for the drain.
  */
 export class CaptureProcess {
   readonly ready: Promise<void>
@@ -130,8 +131,11 @@ export class CaptureProcess {
       ...(titles.length ? ['-c:a', 'aac', '-b:a', preset.audioBitrate, '-af', pcmAudioFilter, ...audioTrackArgs(titles)] : ['-an']),
       ...captureEncoderArgs(target.family, settings, fps, pixels * fps, options.gopSeconds),
       ...(options.pacing ? framePacingArgs : []), ...options.output]
+    // A game that takes every core otherwise delays the capture loop: 94-121 of 165 fps, against
+    // 161-164 above normal. Media Foundation converts frames on the CPU and must not outrank the game.
+    const run = target.family === 'mf' ? '--run' : '--run-above-normal'
     const child = options.launcher
-      ? spawn(options.launcher, ['--run', String(process.pid), ffmpegBinary, ...args], { windowsHide: true })
+      ? spawn(options.launcher, [run, String(process.pid), ffmpegBinary, ...args], { windowsHide: true })
       : spawn(ffmpegBinary, args, { windowsHide: true })
     let log = ''
     let resolveReady!: () => void
@@ -173,7 +177,16 @@ export class CaptureProcess {
       const lines = partial.split('\n')
       partial = lines.pop() || ''
       for (const line of lines) {
-        if (options.pacing?.line(line)) continue
+        if (options.pacing?.line(line)) {
+          // The first packet's line precedes the first progress report by up to a second. Only a
+          // confirmed adapter counts here; otherwise the report below decides.
+          if (!verified && openedExpectedAdapter(log, target.display)) {
+            clearTimeout(timer)
+            verified = true
+            resolveReady()
+          }
+          continue
+        }
         const split = line.indexOf('=')
         if (split < 0) continue
         const key = line.slice(0, split)

@@ -84,6 +84,11 @@ not implemented.
 The helper also launches FFmpeg in a Windows job with kill-on-close and watches Electron's
 process handle. A dead parent must stop capture instead of leaving an orphan filling the disk.
 
+It starts FFmpeg above normal CPU priority (`--run-above-normal`) when the encoder is on the GPU. The
+capture loop needs little CPU but needs it on time: with six busy threads on its two cores, 165 fps
+capture delivered 94-121 fps and gaps up to 200 ms at normal priority, 161-164 fps and 38 ms above
+it. Media Foundation runs at normal (`--run`), since its per-frame CPU conversion would take time from the game.
+
 ## Regions and window areas
 
 A region is a crop of one output: ddagrab's `offset_x`, `offset_y` and `video_size`, relative to

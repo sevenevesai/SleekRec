@@ -44,7 +44,8 @@ and show a toast. Explorer is no longer opened on every save; Show in folder is 
 
 Exports, trims and recoveries run one at a time as jobs with progress and Cancel (an
 `AbortSignal` sends FFmpeg SIGTERM, then SIGKILL after 2 s if it is still running), through `JobQueue` in `electron/job-queue.ts` (no Electron imports,
-unit-tested). They are refused during a recording and while another job runs, but allowed while
+unit-tested). Their FFmpeg runs below normal CPU priority, since a job may start while a game runs.
+They are refused during a recording and while another job runs, but allowed while
 instant replay is armed, which can run for hours. Every job, recovery included, writes
 `<name>.partial.<ext>` (`writeNew`), renames it only on success, never overwrites (`uniqueOutput`
 adds `-2`, `-3`) and writes a sidecar naming the source and the operation. Exports and trims

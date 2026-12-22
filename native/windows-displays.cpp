@@ -41,7 +41,7 @@ static std::string json(const wchar_t* value) {
 
 // The job owns FFmpeg. If Electron crashes, the parent process handle signals
 // and closing the job stops capture instead of leaving an orphan filling disk.
-static int runRecorder(int argc, wchar_t** argv) {
+static int runRecorder(int argc, wchar_t** argv, DWORD priorityClass) {
     if (argc < 5) return 10;
     HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(argv[2], nullptr, 10));
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
@@ -64,7 +64,7 @@ static int runRecorder(int argc, wchar_t** argv) {
     startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(argv[3], buffer.data(), nullptr, nullptr, TRUE,
-        CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) return 13;
+        CREATE_SUSPENDED | CREATE_NO_WINDOW | priorityClass, nullptr, nullptr, &startup, &process)) return 13;
     if (!AssignProcessToJobObject(job, process.hProcess)) {
         TerminateProcess(process.hProcess, 14);
         CloseHandle(process.hThread);
@@ -193,7 +193,8 @@ static int copyFiles(int argc, wchar_t** argv) {
 // indexes the same EnumAdapters order, and ddagrab's output_idx counts that adapter's outputs.
 // Electron's screen IDs and Windows' display numbers are not DXGI indices.
 int wmain(int argc, wchar_t** argv) {
-    if (argc > 1 && std::wstring(argv[1]) == L"--run") return runRecorder(argc, argv);
+    if (argc > 1 && std::wstring(argv[1]) == L"--run") return runRecorder(argc, argv, NORMAL_PRIORITY_CLASS);
+    if (argc > 1 && std::wstring(argv[1]) == L"--run-above-normal") return runRecorder(argc, argv, ABOVE_NORMAL_PRIORITY_CLASS);
     if (argc > 1 && std::wstring(argv[1]) == L"--copy-files") return copyFiles(argc, argv);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (argc > 1 && std::wstring(argv[1]) == L"--windows") return locateWindows(argc, argv);

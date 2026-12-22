@@ -597,7 +597,13 @@ test('the library lists recordings by kind, refuses paths outside the output fol
     codec: 'H.264 / NVIDIA NVENC', audioTracks: ['Game'] }, stats: { seconds: 1, pacing: { averageFps: 59.9, gapsOver100ms: 0 } } }))
   await fs.writeFile(path.join(folder, 'Recording_2026-10-29T12-00-00-000Z_cccc3333.partial.mkv'), 'x')
   await fs.writeFile(path.join(folder, 'notes.txt'), 'not a recording')
-  const entries = await listLibrary(folder)
+  // More files than one listing batch reads at a time.
+  for (let i = 0; i < 40; i++) await fs.writeFile(path.join(folder, `Recording_2026-01-01T00-00-00-000Z_${String(i).padStart(8, '0')}.mp4`), 'x')
+  const all = await listLibrary(folder)
+  const filler = all.filter(entry => entry.name.startsWith('Recording_2026-01-01'))
+  assert.equal(new Set(filler.map(entry => entry.name)).size, 40, 'every file is listed once')
+  assert.deepEqual(all.map(entry => entry.modifiedMs), all.map(entry => entry.modifiedMs).sort((a, b) => b - a), 'newest first')
+  const entries = all.filter(entry => !filler.includes(entry))
   const kinds = Object.fromEntries(entries.map(entry => [entry.name, entry.kind]))
   assert.equal(kinds[path.basename(clip)], 'replay')
   assert.equal(kinds['Recording_2026-10-29T10-00-00-000Z_aaaa1111'], 'unfinished')
@@ -924,6 +930,36 @@ test('instant replay saves a clip covering the requested length that ends after 
   assert.match(path.basename(saved.path), /^Recording_.+_replay\.mp4$/)
   await replay.stop()
   await assert.rejects(fs.stat(path.join(folder, REPLAY_DIRECTORY, replay.id.slice(0, 8))), /ENOENT/, 'stop deletes the ring')
+  assert.deepEqual(errors, [])
+})
+
+test('the helper starts a GPU capture above normal priority and other captures at normal', async t => {
+  if (process.platform !== 'win32' || !(await fs.stat(helper).catch(() => null))) { t.skip('The native helper is not built'); return }
+  const { execFileSync } = require('node:child_process')
+  const { priority } = require('node:os').constants
+  const childPriority = mode => Number(execFileSync(helper, [mode, String(process.pid), process.execPath, '-p', 'os.getPriority()'], { encoding: 'utf8', windowsHide: true }))
+  assert.equal(childPriority('--run-above-normal'), priority.PRIORITY_ABOVE_NORMAL)
+  assert.equal(childPriority('--run'), priority.PRIORITY_NORMAL)
+})
+
+test('a recording is ready at its first packet, before a progress report, and stopping right then keeps the footage', async t => {
+  const displays = await gpuDisplays(t)
+  const target = displays.find(d => d.encoders?.h264?.length)
+  if (!target) return
+  const folder = path.join(output, 'ready-run')
+  await fs.rm(folder, { recursive: true, force: true })
+  const recording = { ...defaults, outputFolder: folder, systemAudio: false, frameRate: 60 }
+  const errors = []
+  let reports = 0
+  const recorder = new NativeRecorder({ display: target, family: target.encoders.h264[0] }, recording,
+    stats => { if (stats.frames > 0) reports++ }, message => errors.push(message), helper)
+  await recorder.startSegment()
+  await recorder.waitUntilReady()
+  assert.equal(reports, 0, 'ready does not wait for the once-a-second report')
+  const saved = await recorder.stop()
+  assert.ok(saved.stats.frames > 0)
+  assert.equal(saved.warning, undefined)
+  assert.equal((await probeMedia(saved.path)).video.codec, 'h264')
   assert.deepEqual(errors, [])
 })
 
