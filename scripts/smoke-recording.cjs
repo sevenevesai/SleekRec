@@ -70,7 +70,8 @@ if (!process.versions.electron) {
     const start = Date.now()
     while (Date.now() - start < timeout) {
       const text = await js('document.body.innerText')
-      if (await js(`!!document.querySelector('[role="alert"]')`)) throw new Error(text)
+      // `text` can predate the alert.
+      if (await js(`!!document.querySelector('[role="alert"]')`)) throw new Error(await js('document.body.innerText'))
       if (condition(text)) return text
       await sleep(200)
     }
